@@ -80,16 +80,16 @@ Android's public APIs expose only the current display output's mode, resolution 
 - Boot start: overlays that were enabled before shutdown are restored after boot.
 - The accessibility service does two things. On Android 6.0+ Xiaomi TVs and HyperOS, it hosts the overlay so the system does not clear it after you return to the home screen. It also writes itself back to the enabled services list if it is removed. Android 4.0–5.1 does not use this keep-alive path.
 - On Android 6.0+, notification access and a local sync account help keep the service alive. The notification listener never reads or processes notifications, and the sync account is local only and transfers no data.
-- In-app updates read the latest GitHub Release, download the APK, verify its package name, version code and signature, then open the system installer. Android 9+ tries PackageInstaller first and falls back to the system installer when the firmware has no confirmation screen.
+- In-app updates read the latest GitHub Release and show version info, changelog and actions in a custom update dialog. Before downloading, pick a source: Auto, GitHub or Proxy (ghfast.top, gh-proxy.org). Auto tries GitHub first, then falls back to the proxies; Proxy uses ghfast.top first and falls back to gh-proxy.org. Live progress shows percentage, downloaded size, speed and time remaining, with cancel at any time. After download, the app verifies package name, version code and signature, then opens the system installer; failures offer Retry or Releases. Android 9+ tries PackageInstaller first and falls back to the system installer when the firmware has no confirmation screen.
 
 ## Install and upgrade
 
-Download `TVOverlay-2.0.2.apk` from the Releases page and copy it to the TV or box, or use adb:
+Download `TVOverlay-2.0.3.apk` from the Releases page and copy it to the TV or box, or use adb:
 
 ```bash
 adb connect <TV-IP>:5555
 # 2.0 uses the new package name com.tv.overlay and does not replace the old com.tvtraffic.overlay app; install it as a new app:
-adb install -r TVOverlay-2.0.2.apk
+adb install -r TVOverlay-2.0.3.apk
 ```
 
 > The APK in Releases is signed with the Android debug certificate and is intended for direct installation. If you plan to distribute it to others or publish it on an app store, sign it with your own keystore.
@@ -170,6 +170,7 @@ Android below 6.0 has no usage access and no traffic statistics across reboots. 
 - Without Shizuku or root, display info only shows the current display output, not real video bitrate or codec details.
 - 2.0 has been tested on a Xiaomi TV (MiTV-AZFU0, Android 14, 1920×1080@320dpi) and a Samsung SM-F731U (Android 15, 1280×720 override and 1920×1080 landscape). At 1280×720, Settings, the ranking page and the details dialog scale to 2/3 of the 1080p pixel size and remain fully visible. With system density forced to 160dpi, they keep the same 960×540dp adaptive canvas. 4K, other aspect ratios and HyperOS TV firmware have not been tested.
 - 2.0.2 was also tested on a Xiaomi Box 5 (Android 14, HyperOS, non-root with Shizuku) and a Samsung SM-F731U (Android 15, root), covering display info, app usage ranking, returning Home and sort changes.
+- 2.0.3 was tested on an Android 14 TV box (Amlogic ross) in Chinese and English UI. Its update flow was verified on-device through a 2.0.1 → 2.0.2 upgrade, covering GitHub download, ghfast.top falling back to gh-proxy.org, verification and opening the system installer.
 
 ## Build
 

@@ -80,16 +80,16 @@
 - 开机自启：开机后自动恢复上次开启的悬浮窗。
 - 无障碍服务有两种用途：在 Android 6.0+ 的小米电视和澎湃 OS 上托管悬浮窗，避免回到桌面后被系统清理；同时提供无障碍守护，在无障碍服务被系统移出启用列表时将其写回。Android 4.0–5.1 系统较旧，不启用这套保活。
 - Android 6.0+ 上，通知使用权和本地同步账号用于保活。通知监听服务不读取、不处理通知内容；同步账号只在本地使用，不传输数据。
-- 应用内更新读取 GitHub Releases 的最新版本，下载 APK 后校验包名、版本号和签名，再调起系统安装器。Android 9+ 优先使用 PackageInstaller，固件缺少确认页时回退到系统安装器。
+- 应用内更新读取 GitHub Releases 的最新版本，在自定义更新弹窗中展示版本信息、更新内容和操作按钮。下载前可选择下载源：自动、GitHub 或加速源（ghfast.top、gh-proxy.org）；自动模式优先 GitHub，失败后切换加速源，加速源默认 ghfast.top 并在失败时回退到 gh-proxy.org。下载时实时显示百分比、已下载大小、速度和剩余时间，可随时取消；下载完成后校验包名、版本号和签名，再调起系统安装器，失败时可重试或打开发布页。Android 9+ 优先使用 PackageInstaller，固件缺少确认页时回退到系统安装器。
 
 ## 安装与升级
 
-到本仓库的 Releases 页面下载 `TVOverlay-2.0.2.apk`，拷到电视或盒子安装；也可以用 adb：
+到本仓库的 Releases 页面下载 `TVOverlay-2.0.3.apk`，拷到电视或盒子安装；也可以用 adb：
 
 ```bash
 adb connect 电视IP:5555
 # 2.0 使用新包名 com.tv.overlay，不会覆盖旧包 com.tvtraffic.overlay，直接安装：
-adb install -r TVOverlay-2.0.2.apk
+adb install -r TVOverlay-2.0.3.apk
 ```
 
 > Release 里的 APK 使用 Android 默认 debug 证书签名，适合自行安装；如果要分发给他人或上架应用商店，请用自己的 keystore 重新签名。
@@ -170,6 +170,7 @@ Android 6.0 以下没有「使用情况访问」和跨重启流量统计；部�
 - 没有 Shizuku 和 root 时，画面信息只显示当前显示输出，不显示真实视频码率和编码参数。
 - 2.0 已在小米电视（MiTV-AZFU0，Android 14，1920×1080@320dpi）和三星 SM-F731U（Android 15，1280×720 override 与 1920×1080 横屏）上做过实机验证。1280×720 下，设置页、排行页和详情弹窗按 2/3 像素等比缩放并完整显示；系统密度强制改为 160dpi 时，仍保持同一 960×540dp 自适应画布。4K、其他宽高比和澎湃 OS 电视固件尚未实机逐一验证。
 - 2.0.2 另在小米盒子5（Android 14，澎湃 OS，非 root + Shizuku）和三星 SM-F731U（Android 15，root）上验证，覆盖画面信息、应用流量排行、返回桌面恢复与排序切换。
+- 2.0.3 在 Android 14 电视盒子（Amlogic ross）上验证了中文和英文界面；更新流程通过 2.0.1 → 2.0.2 实机升级验证，覆盖 GitHub 下载、加速源 ghfast.top 失败后回退 gh-proxy.org、校验与系统安装器拉起。
 
 ## 工程与编译
 
