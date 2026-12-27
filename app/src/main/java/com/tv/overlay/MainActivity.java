@@ -2,7 +2,6 @@ package com.tv.overlay;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -128,8 +127,8 @@ public class MainActivity extends Activity {
     private volatile AtomicBoolean specsCheckCancel;
     private boolean resumed = false;
     private boolean checkingUpdate = false;
-    private boolean downloadingUpdate = false;
     private boolean pendingInstall = false;
+    private UpdateDialog updateDialog;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refreshHintTask = new Runnable() { // from class: com.tv.overlay.MainActivity.8
         @Override // java.lang.Runnable
@@ -998,6 +997,10 @@ public class MainActivity extends Activity {
 
     @Override // android.app.Activity
     protected void onDestroy() {
+        if (this.updateDialog != null) {
+            this.updateDialog.close();
+            this.updateDialog = null;
+        }
         cancelSpecsCheck();
         this.handler.removeCallbacks(this.systemTick);
         super.onDestroy();
@@ -1024,7 +1027,7 @@ public class MainActivity extends Activity {
         healIfNeeded();
         OverlayAccessibilityService.guardNow(this);
         handlePendingInstall();
-        if (!this.checkingUpdate && !this.downloadingUpdate && System.currentTimeMillis() - this.prefs.lastUpdateCheckAt() > AUTO_UPDATE_CHECK_INTERVAL_MS) {
+        if (!this.checkingUpdate && (this.updateDialog == null || !this.updateDialog.isShowing()) && System.currentTimeMillis() - this.prefs.lastUpdateCheckAt() > AUTO_UPDATE_CHECK_INTERVAL_MS) {
             checkUpdate(true);
         }
     }
@@ -1180,7 +1183,7 @@ public class MainActivity extends Activity {
 
     /* JADX INFO: Access modifiers changed from: private */
     public void checkUpdate(final boolean silent) {
-        if (this.checkingUpdate || this.downloadingUpdate) {
+        if (this.checkingUpdate || (this.updateDialog != null && this.updateDialog.isShowing())) {
             return;
         }
         this.checkingUpdate = true;
@@ -1223,23 +1226,36 @@ public class MainActivity extends Activity {
         if (isFinishing()) {
             return;
         }
-        String log = (info.changelog == null || info.changelog.trim().isEmpty()) ? getString(R.string.update_no_changelog) : info.changelog.trim();
-        String msg = getString(R.string.update_available_msg_fmt, new Object[]{info.versionName, Integer.valueOf(info.versionCode), currentVersionName(), log});
-        try {
-            new AlertDialog.Builder(this).setTitle(R.string.update_available_title).setMessage(msg).setPositiveButton(R.string.update_now, new DialogInterface.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda0
-                @Override // android.content.DialogInterface.OnClickListener
-                public final void onClick(DialogInterface dialogInterface, int i) {
-                    MainActivity.this.lambda$showUpdateDialog$34(info, dialogInterface, i);
-                }
-            }).setNegativeButton(R.string.update_later, (DialogInterface.OnClickListener) null).show();
-        } catch (Throwable th) {
-            Toast.makeText(this, msg, 1).show();
+        if (this.updateDialog != null && this.updateDialog.isShowing()) {
+            return;
         }
-    }
+        UpdateDialog d = new UpdateDialog(this, info, new UpdateDialog.Host() {
+            @Override
+            public void onInstallRequested() {
+                MainActivity.this.installDownloaded();
+            }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    public /* synthetic */ void lambda$showUpdateDialog$34(UpdateChecker.Info info, DialogInterface d, int w) {
-        startUpdateDownload(info);
+            @Override
+            public void onOpenReleases() {
+                MainActivity.this.openUpdateChannel();
+            }
+
+            @Override
+            public void onDismissed() {
+                MainActivity.this.updateDialog = null;
+                if (MainActivity.this.btnUpdate != null) {
+                    MainActivity.this.btnUpdate.setEnabled(true);
+                    MainActivity.this.btnUpdate.setText(R.string.btn_update);
+                }
+            }
+        });
+        this.updateDialog = d;
+        try {
+            d.show();
+        } catch (Throwable th) {
+            this.updateDialog = null;
+            showUpdateError(String.valueOf(th));
+        }
     }
 
     /* JADX INFO: Access modifiers changed from: private */
@@ -1272,48 +1288,6 @@ public class MainActivity extends Activity {
         } catch (Throwable th) {
             toast(R.string.toast_no_browser);
         }
-    }
-
-    private void startUpdateDownload(UpdateChecker.Info info) {
-        if (this.downloadingUpdate) {
-            return;
-        }
-        this.downloadingUpdate = true;
-        if (this.btnUpdate != null) {
-            this.btnUpdate.setEnabled(false);
-            this.btnUpdate.setText(R.string.btn_update_checking);
-        }
-        final ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage(getString(R.string.update_downloading));
-        pd.setCancelable(false);
-        try {
-            pd.show();
-        } catch (Throwable th) {
-        }
-        UpdateInstaller.download(this, info.apkUrl, info.apkFallbackUrl, new UpdateInstaller.Callback() { // from class: com.tv.overlay.MainActivity.11
-            @Override // com.tv.overlay.UpdateInstaller.Callback
-            public void onDone(File file, String error) {
-                MainActivity.this.downloadingUpdate = false;
-                if (MainActivity.this.isFinishing()) {
-                    return;
-                }
-                if (MainActivity.this.btnUpdate != null) {
-                    MainActivity.this.btnUpdate.setEnabled(true);
-                    MainActivity.this.btnUpdate.setText(R.string.btn_update);
-                }
-                try {
-                    if (pd.isShowing()) {
-                        pd.dismiss();
-                    }
-                } catch (Throwable th2) {
-                }
-                if (error != null) {
-                    MainActivity.this.showUpdateError(MainActivity.this.getString(R.string.update_download_failed_fmt, new Object[]{error}));
-                } else {
-                    MainActivity.this.installDownloaded();
-                }
-            }
-        });
     }
 
     /* JADX INFO: Access modifiers changed from: private */
@@ -1923,19 +1897,19 @@ public class MainActivity extends Activity {
             c = '\n';
             text.append('\n').append(getString(R.string.system_unsupported));
         } else {
-            text.append('\n').append(getString(R.string.system_status_fmt, new Object[]{SystemDiagnostics.statusName(st), getString(sys ? R.string.status_on : R.string.status_off)}));
+            text.append('\n').append(getString(R.string.system_status_fmt, new Object[]{SystemDiagnostics.statusName(this, st), getString(sys ? R.string.status_on : R.string.status_off)}));
             c = '\n';
         }
         if (rootActive) {
-            text.append(c).append(getString(R.string.system_root_probe_fmt, new Object[]{RootCaptureProbe.lastStatusText()}));
+            text.append(c).append(getString(R.string.system_root_probe_fmt, new Object[]{L10n.probeStatus(this, RootCaptureProbe.lastStatusText())}));
             try {
-                text.append(c).append(getString(R.string.system_screen_probe_fmt, new Object[]{SystemCaptureProbe.lastStatusText()}));
+                text.append(c).append(getString(R.string.system_screen_probe_fmt, new Object[]{L10n.probeStatus(this, SystemCaptureProbe.lastStatusText())}));
             } catch (Throwable th) {
             }
         } else if (shizukuActive) {
             if (granted) {
                 try {
-                    text.append('\n').append(getString(R.string.system_probe_fmt, new Object[]{SystemCaptureProbe.lastStatusText()}));
+                    text.append('\n').append(getString(R.string.system_probe_fmt, new Object[]{L10n.probeStatus(this, SystemCaptureProbe.lastStatusText())}));
                 } catch (Throwable th2) {
                 }
                 text.append('\n').append(getString(R.string.specs_shizuku_partial_hint));

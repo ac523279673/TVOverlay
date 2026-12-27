@@ -351,7 +351,7 @@
                         android:id="@+id/tv_rail_specs_1"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="SDR · 自适应"
+                        android:text="@string/deck_preview_specs1"
                         android:singleLine="true"/>
                     <TextView
                         android:textSize="5.5sp"
@@ -395,7 +395,7 @@
                     android:tag="mono"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="自适应"
+                    android:text="@string/deck_preview_adaptive"
                     android:singleLine="true"
                     android:fontFamily="monospace"/>
             </LinearLayout>

@@ -18,6 +18,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
             return;
         }
         Context app = context.getApplicationContext();
+        Context ui = L10n.localized(context);
         int status = intent.getIntExtra("android.content.pm.extra.STATUS", 1);
         String message = intent.getStringExtra("android.content.pm.extra.STATUS_MESSAGE");
         if (status == -1) {
@@ -39,12 +40,12 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
             return;
         }
         if (status == 0) {
-            Toast.makeText(app, R.string.update_installed, 1).show();
+            Toast.makeText(ui, ui.getString(R.string.update_installed), 1).show();
         } else if (status == 3) {
-            Toast.makeText(app, R.string.update_install_aborted, 1).show();
+            Toast.makeText(ui, ui.getString(R.string.update_install_aborted), 1).show();
         } else {
             String detail = (message == null || message.length() == 0) ? "status " + status : message;
-            Toast.makeText(app, app.getString(R.string.update_install_status_failed_fmt, detail), 1).show();
+            Toast.makeText(ui, ui.getString(R.string.update_install_status_failed_fmt, detail), 1).show();
         }
     }
 

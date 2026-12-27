@@ -34,9 +34,10 @@ final class SystemDiagnostics {
         int i;
         String out;
         Context app = ctx.getApplicationContext();
+        Context ui = L10n.localized(ctx);
         Prefs prefs = new Prefs(app);
         StringBuilder sb = new StringBuilder();
-        sb.append("电视悬浮窗 系统级采集诊断\n");
+        sb.append(ui.getString(R.string.diag_file_title)).append('\n');
         sb.append("time=").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append('\n');
         sb.append("device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
         sb.append("android=").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
@@ -51,7 +52,7 @@ final class SystemDiagnostics {
         sb.append("trafficMeter=").append(TrafficBitrateMeter.lastDebugText()).append('\n');
         sb.append("rootStatus=").append(RootCaptureProbe.lastStatusText()).append('\n');
         sb.append("rootResult=").append(RootCaptureProbe.lastResultSummary()).append('\n');
-        sb.append("shizukuStatus=").append(statusName(ShizukuController.status(app))).append('\n');
+        sb.append("shizukuStatus=").append(statusName(ui, ShizukuController.status(app))).append('\n');
         sb.append("shizukuInfo=").append(ShizukuController.info(app)).append('\n');
         String probeStatus = Build.VERSION.SDK_INT >= 24 ? SystemCaptureProbe.lastStatusText() : "unsupported";
         String probeResult = Build.VERSION.SDK_INT >= 24 ? SystemCaptureProbe.lastResultSummary() : "unsupported";
@@ -155,7 +156,7 @@ final class SystemDiagnostics {
                 sb.append("\n--- SurfaceFlinger dump (truncated) ---\n").append(limit(dump, 160000)).append('\n');
             }
         } else {
-            sb.append("\nShizuku 未运行/未授权，未执行 dumpsys。\n");
+            sb.append('\n').append(ui.getString(R.string.diag_file_no_shizuku)).append('\n');
         }
         String path = null;
         try {
@@ -176,7 +177,15 @@ final class SystemDiagnostics {
         } catch (Throwable t2) {
             sb.append("\nwriteDiagFileError=").append(t2).append('\n');
         }
-        String summary = "设备：" + Build.MANUFACTURER + " " + Build.MODEL + " / Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\nShizuku：" + statusName(ShizukuController.status(app)) + " / 系统级采集：" + (prefs.systemCapture() ? "开" : "关") + "\n最近采样：" + probeStatus + "\n最近结果：" + probeResult + (path != null ? "\n\n完整诊断已保存：\n" + path : "\n\n诊断文件写入失败");
+        String saved = path != null ? ui.getString(R.string.diag_saved_fmt, path)
+                : ui.getString(R.string.diag_save_failed);
+        String summary = ui.getString(R.string.diag_summary_fmt,
+                Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, Build.VERSION.SDK_INT,
+                statusName(ui, ShizukuController.status(app)),
+                ui.getString(prefs.systemCapture() ? R.string.diag_state_on : R.string.diag_state_off),
+                L10n.probeStatus(ui, probeStatus),
+                L10n.probeStatus(ui, probeResult),
+                saved);
         return new Report(summary, sb.toString(), path);
     }
 
@@ -184,17 +193,23 @@ final class SystemDiagnostics {
         sb.append(name).append("=mode=").append(r.mode).append(" size=").append(r.width).append('x').append(r.height).append(" fps=").append(r.refreshRate).append(" vCodec=").append(r.videoCodec).append(" depth=").append(r.bitDepth).append(" pix=").append(r.pixelFormat).append(" container=").append(r.container).append(" type=").append(r.playbackType).append(" vBitrate=").append(r.bitrateBps).append(" playBitrate=").append(r.playbackBitrateBps).append(" bufferMs=").append(r.bufferDurationMs).append(" fileSize=").append(r.fileSizeBytes).append(" aCodec=").append(r.audioCodec).append(" ch=").append(r.audioChannels).append(" aBitrate=").append(r.audioBitrateBps).append(" sampleRate=").append(r.audioSampleRate).append('\n');
     }
 
-    static String statusName(int status) {
+    static String statusName(Context ctx, int status) {
+        int res;
         switch (status) {
             case 1:
-                return "未运行";
+                res = R.string.diag_status_not_running;
+                break;
             case 2:
-                return "已连接未授权";
+                res = R.string.diag_status_connected_unauthorized;
+                break;
             case 3:
-                return "已授权";
+                res = R.string.diag_status_granted;
+                break;
             default:
-                return "不支持（需 Android 7.0+）";
+                res = R.string.diag_status_unsupported;
+                break;
         }
+        return ctx != null ? ctx.getString(res) : "";
     }
 
     private static String limit(String s, int max) {

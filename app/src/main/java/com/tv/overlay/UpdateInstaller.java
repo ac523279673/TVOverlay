@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
 import java.io.File;
@@ -22,14 +23,77 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /* JADX INFO: loaded from: classes.dex */
 final class UpdateInstaller {
     static final String APK_NAME = "TVOverlay-update.apk";
     static final String AUTHORITY = "com.tv.overlay.apkprovider";
+    static final String PROXY_FAST_BASE = "https://ghfast.top/";
+    static final String PROXY_ORG_BASE = "https://gh-proxy.org/";
+    static final String PROXY_FAST_HOST = "ghfast.top";
+    static final String PROXY_ORG_HOST = "gh-proxy.org";
+    private static final long MAX_BYTES = 104857600L;
 
-    interface Callback {
-        void onDone(File file, String str);
+    static final int SOURCE_GITHUB = 0;
+    static final int SOURCE_PROXY = 1;
+
+    static final class Source {
+        final int kind;
+        final String label;
+        final String url;
+
+        Source(int kind, String label, String url) {
+            this.kind = kind;
+            this.label = label;
+            this.url = url;
+        }
+    }
+
+    static final class DownloadTask {
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private volatile HttpURLConnection conn;
+
+        void cancel() {
+            cancelled.set(true);
+            HttpURLConnection c = conn;
+            if (c != null) {
+                try {
+                    c.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        boolean isCancelled() {
+            return cancelled.get();
+        }
+    }
+
+    interface DownloadListener {
+        void onSource(Source source);
+
+        void onProgress(long downloaded, long total, long speedBps);
+
+        void onVerifying();
+
+        void onDone(File file, String error);
+
+        void onCancelled();
+    }
+
+    private static final class CancelledException extends Exception {
+        CancelledException() {
+            super("cancelled");
+        }
+    }
+
+    private static final class VerifyFailed extends Exception {
+        VerifyFailed(String message) {
+            super(message);
+        }
     }
 
     private UpdateInstaller() {
@@ -65,236 +129,328 @@ final class UpdateInstaller {
             Intent i2 = new Intent("android.settings.SECURITY_SETTINGS");
             i2.addFlags(268435456);
             ctx.startActivity(i2);
-        } catch (Throwable th) {
+        } catch (Throwable ignored) {
         }
     }
 
-    static void download(Context ctx, final String url, final String fallbackUrl, final Callback cb) {
-        final Context app = ctx.getApplicationContext();
+    static DownloadTask download(Context ctx, List<Source> sources, DownloadListener listener) {
+        final Context appStore = ctx.getApplicationContext();
+        final Context app = L10n.localized(ctx);
         final Handler main = new Handler(Looper.getMainLooper());
-        new Thread(new Runnable() { // from class: com.tv.overlay.UpdateInstaller.1
-            @Override // java.lang.Runnable
+        final DownloadTask task = new DownloadTask();
+        final List<Source> queue = new ArrayList<>(sources);
+        new Thread(new Runnable() {
+            @Override
             public void run() {
-                File dst = UpdateInstaller.updateFile(app);
-                try {
-                    UpdateInstaller.fetchAndVerify(app, url, dst, 8000, 15000);
-                    UpdateInstaller.postDone(main, cb, dst, null);
-                } catch (Throwable firstError) {
-                    String fallback = fallbackUrl == null ? null : fallbackUrl.trim();
-                    if (fallback != null && !fallback.isEmpty() && !fallback.equals(url)) {
-                        try {
-                            UpdateInstaller.fetchAndVerify(app, fallback, dst, 15000, 30000);
-                            UpdateInstaller.postDone(main, cb, dst, null);
-                            return;
-                        } catch (Throwable t) {
-                            UpdateInstaller.postDone(main, cb, null, UpdateInstaller.describe(firstError) + "；备用源：" + UpdateInstaller.describe(t));
+                File dst = UpdateInstaller.updateFile(appStore);
+                List<String> errors = new ArrayList<>();
+                for (final Source src : queue) {
+                    if (task.isCancelled()) {
+                        postCancelled(main, listener);
+                        return;
+                    }
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            listener.onSource(src);
+                        }
+                    });
+                    try {
+                        UpdateInstaller.attempt(app, src, dst, task, listener, main);
+                        final File out = dst;
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                listener.onDone(out, null);
+                            }
+                        });
+                        return;
+                    } catch (CancelledException ce) {
+                        UpdateInstaller.deleteQuietly(dst);
+                        UpdateInstaller.deleteQuietly(new File(dst.getAbsolutePath() + ".part"));
+                        postCancelled(main, listener);
+                        return;
+                    } catch (VerifyFailed vf) {
+                        final String msg = vf.getMessage();
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                listener.onDone(null, msg);
+                            }
+                        });
+                        return;
+                    } catch (Throwable t) {
+                        if (task.isCancelled()) {
+                            UpdateInstaller.deleteQuietly(dst);
+                            UpdateInstaller.deleteQuietly(new File(dst.getAbsolutePath() + ".part"));
+                            postCancelled(main, listener);
                             return;
                         }
+                        errors.add(src.label + ": " + UpdateInstaller.describe(t));
                     }
-                    UpdateInstaller.postDone(main, cb, null, UpdateInstaller.describe(firstError));
                 }
+                final String detail = errors.isEmpty() ? "unknown error" : join(errors, "\n");
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        listener.onDone(null, detail);
+                    }
+                });
             }
         }, "update-download").start();
+        return task;
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    public static String describe(Throwable t) {
-        return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
-    }
-
-    /* JADX INFO: Access modifiers changed from: private */
-    public static void postDone(Handler main, final Callback cb, final File file, final String error) {
-        main.post(new Runnable() { // from class: com.tv.overlay.UpdateInstaller.2
-            @Override // java.lang.Runnable
+    private static void postCancelled(Handler main, final DownloadListener listener) {
+        main.post(new Runnable() {
+            @Override
             public void run() {
-                cb.onDone(file, error);
+                listener.onCancelled();
             }
         });
     }
 
-    /* JADX INFO: Access modifiers changed from: private */
-    /* JADX WARN: Code duplicated, block: B:72:0x0119  */
-    /* JADX WARN: Code duplicated, block: B:75:0x0122  */
-    /* JADX WARN: Code duplicated, block: B:83:0x0112 A[EXC_TOP_SPLITTER, SYNTHETIC] */
-    /* JADX WARN: Code duplicated, block: B:91:0x010b A[EXC_TOP_SPLITTER, SYNTHETIC] */
-    /* JADX WARN: Code duplicated, block: B:98:? A[SYNTHETIC] */
-    public static void fetchAndVerify(Context app, String url, File dst, int connectTimeout, int readTimeout) throws Exception {
-        Throwable th;
-        File tmp = new File(dst.getAbsolutePath() + ".part");
-        if (tmp.exists()) {
-            tmp.delete();
+    private static void deleteQuietly(File f) {
+        if (f != null && f.exists()) {
+            try {
+                f.delete();
+            } catch (Throwable ignored) {
+            }
         }
+    }
+
+    private static String join(List<String> items, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                sb.append(sep);
+            }
+            sb.append(items.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static String describe(Throwable t) {
+        if (t == null) {
+            return "unknown error";
+        }
+        String m = t.getMessage();
+        if (m == null || m.trim().isEmpty()) {
+            return t.getClass().getSimpleName();
+        }
+        return m;
+    }
+
+    private static long contentLength(HttpURLConnection conn) {
+        String h = conn.getHeaderField("Content-Length");
+        if (h == null) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(h.trim());
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private static void attempt(Context app, final Source src, File dst, final DownloadTask task,
+                                final DownloadListener listener, final Handler main)
+            throws Exception {
+        File tmp = new File(dst.getAbsolutePath() + ".part");
+        deleteQuietly(tmp);
         HttpURLConnection conn = null;
         InputStream in = null;
         FileOutputStream out = null;
         try {
-            try {
-                conn = (HttpURLConnection) new URL(url).openConnection();
-                try {
-                    conn.setConnectTimeout(connectTimeout);
-                    try {
-                        conn.setReadTimeout(readTimeout);
-                        conn.setInstanceFollowRedirects(true);
-                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36");
-                        int code = conn.getResponseCode();
-                        try {
-                            if (code != 200) {
-                                throw new IllegalStateException("HTTP " + code);
-                            }
-                            InputStream in2 = conn.getInputStream();
-                            FileOutputStream out2 = new FileOutputStream(tmp);
-                            byte[] buf = new byte[16384];
-                            long total = 0;
-                            do {
-                                int n = in2.read(buf);
-                                if (n > 0) {
-                                    out2.write(buf, 0, n);
-                                    total += (long) n;
-                                } else {
-                                    out2.flush();
-                                    out2.close();
-                                    FileOutputStream out3 = null;
-                                    in2.close();
-                                    InputStream in3 = null;
-                                    if (dst.exists()) {
-                                        dst.delete();
-                                    }
-                                    if (!tmp.renameTo(dst)) {
-                                        throw new IllegalStateException("保存安装包失败");
-                                    }
-                                    String err = verify(app, dst);
-                                    if (err != null) {
-                                        dst.delete();
-                                        throw new IllegalStateException(err);
-                                    }
-                                    if (0 != 0) {
-                                        try {
-                                            out3.close();
-                                        } catch (Throwable th2) {
-                                        }
-                                    }
-                                    if (0 != 0) {
-                                        try {
-                                            in3.close();
-                                        } catch (Throwable th3) {
-                                        }
-                                    }
-                                    if (conn != null) {
-                                        conn.disconnect();
-                                    }
-                                    if (tmp.exists()) {
-                                        tmp.delete();
-                                        return;
-                                    }
-                                    return;
-                                }
-                            } while (total <= 104857600);
-                            throw new IllegalStateException("安装包过大");
-                        } catch (Throwable th4) {
-                            th = th4;
-                            th = th;
-                            if (0 != 0) {
-                                try {
-                                    out.close();
-                                } catch (Throwable th5) {
-                                }
-                            }
-                            if (0 != 0) {
-                                try {
-                                    in.close();
-                                } catch (Throwable th6) {
-                                }
-                            }
-                            if (conn != null) {
-                                conn.disconnect();
-                            }
-                            if (!tmp.exists()) {
-                                throw th;
-                            }
-                            tmp.delete();
-                            throw th;
-                        }
-                    } catch (Throwable th7) {
-                        th = th7;
-                    }
-                } catch (Throwable th8) {
-                    th = th8;
-                    th = th;
-                    if (0 != 0) {
-                        out.close();
-                    }
-                    if (0 != 0) {
-                        in.close();
-                    }
-                    if (conn != null) {
-                        conn.disconnect();
-                    }
-                    if (!tmp.exists()) {
-                        throw th;
-                    }
-                    tmp.delete();
-                    throw th;
-                }
-            } catch (Throwable th9) {
-                th = th9;
-                th = th;
-                if (0 != 0) {
-                    out.close();
-                }
-                if (0 != 0) {
-                    in.close();
-                }
-                if (conn != null) {
-                    conn.disconnect();
-                }
-                if (!tmp.exists()) {
-                    throw th;
-                }
-                tmp.delete();
-                throw th;
+            conn = (HttpURLConnection) new URL(src.url).openConnection();
+            task.conn = conn;
+            conn.setConnectTimeout(src.kind == SOURCE_GITHUB ? 10000 : 15000);
+            conn.setReadTimeout(src.kind == SOURCE_GITHUB ? 15000 : 30000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36 TVOverlay");
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                throw new IllegalStateException("HTTP " + code);
             }
-        } catch (Throwable th10) {
-            th = th10;
+            long total = contentLength(conn);
+            if (total > MAX_BYTES) {
+                throw new IllegalStateException(app.getString(R.string.update_too_large));
+            }
+            in = conn.getInputStream();
+            out = new FileOutputStream(tmp);
+            byte[] buf = new byte[16384];
+            long done = 0;
+            long start = SystemClock.elapsedRealtime();
+            long sampleTime = start;
+            long sampleBytes = 0;
+            long lastPost = 0;
+            long speed = 0;
+            long lastPercent = -2;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    listener.onProgress(0, -1, 0);
+                }
+            });
+            while (true) {
+                int n = in.read(buf);
+                if (n <= 0) {
+                    break;
+                }
+                if (task.isCancelled()) {
+                    throw new CancelledException();
+                }
+                out.write(buf, 0, n);
+                done += n;
+                if (done > MAX_BYTES) {
+                    throw new IllegalStateException(app.getString(R.string.update_too_large));
+                }
+                long now = SystemClock.elapsedRealtime();
+                long dt = now - sampleTime;
+                if (dt >= 350) {
+                    long inst = (done - sampleBytes) * 1000L / Math.max(1L, dt);
+                    speed = speed <= 0 ? inst : (speed * 2 + inst) / 3;
+                    sampleBytes = done;
+                    sampleTime = now;
+                } else if (speed <= 0) {
+                    speed = done * 1000L / Math.max(1L, now - start);
+                }
+                long pct = total > 0 ? done * 100L / total : -1;
+                if (now - lastPost >= 90 || pct != lastPercent) {
+                    lastPost = now;
+                    lastPercent = pct;
+                    final long fd = done;
+                    final long ft = total;
+                    final long fs = speed;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            listener.onProgress(fd, ft, fs);
+                        }
+                    });
+                }
+            }
+            try {
+                out.flush();
+            } catch (Throwable ignored) {
+            }
+            try {
+                out.close();
+            } catch (Throwable ignored) {
+            }
+            out = null;
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
+            in = null;
+            try {
+                conn.disconnect();
+            } catch (Throwable ignored) {
+            }
+            conn = null;
+            task.conn = null;
+            if (task.isCancelled()) {
+                throw new CancelledException();
+            }
+            if (done <= 0) {
+                throw new IllegalStateException("HTTP 200 (empty body)");
+            }
+            if (total > 0 && done != total) {
+                throw new IllegalStateException("incomplete download (" + done + "/" + total + ")");
+            }
+            deleteQuietly(dst);
+            if (!tmp.renameTo(dst)) {
+                throw new IllegalStateException(app.getString(R.string.update_save_failed));
+            }
+            final long finalDone = done;
+            final long finalTotal = total > 0 ? total : done;
+            final long finalSpeed = speed;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    listener.onProgress(finalDone, finalTotal, finalSpeed);
+                }
+            });
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    listener.onVerifying();
+                }
+            });
+            String err = verify(app, dst);
+            if (err != null) {
+                deleteQuietly(dst);
+                throw new VerifyFailed(err);
+            }
+        } catch (VerifyFailed vf) {
+            throw vf;
+        } catch (CancelledException ce) {
+            throw ce;
+        } catch (Throwable t) {
+            if (task.isCancelled()) {
+                throw new CancelledException();
+            }
+            throw t;
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+            task.conn = null;
+            deleteQuietly(tmp);
         }
     }
 
     static String verify(Context ctx, File file) {
-        int flags;
         try {
             PackageManager pm = ctx.getPackageManager();
-            if (Build.VERSION.SDK_INT >= 28) {
-                flags = 134217728;
-            } else {
-                flags = 64;
-            }
+            int flags = Build.VERSION.SDK_INT >= 28 ? 134217728 : 64;
             PackageInfo info = pm.getPackageArchiveInfo(file.getAbsolutePath(), flags);
             if (info == null) {
-                return "安装包无法解析";
+                return ctx.getString(R.string.update_verify_parse);
             }
             if (!ctx.getPackageName().equals(info.packageName)) {
-                return "安装包包名不匹配";
+                return ctx.getString(R.string.update_verify_package);
             }
             try {
                 PackageInfo cur = pm.getPackageInfo(ctx.getPackageName(), flags);
                 long curCode = versionCodeOf(cur);
                 long newCode = versionCodeOf(info);
                 if (newCode <= curCode) {
-                    return "安装包版本不比当前新";
+                    return ctx.getString(R.string.update_verify_version);
                 }
                 byte[] a = firstCert(cur);
                 byte[] b = firstCert(info);
                 if (a != null && b != null) {
                     if (!MessageDigest.isEqual(a, b)) {
-                        return "安装包签名与当前应用不一致，无法直接覆盖更新";
+                        return ctx.getString(R.string.update_verify_signature);
                     }
                     return null;
                 }
-                return "安装包缺少签名信息";
+                return ctx.getString(R.string.update_verify_no_signature);
             } catch (Throwable th) {
-                return "读取当前版本信息失败";
+                return ctx.getString(R.string.update_verify_current);
             }
         } catch (Throwable t) {
-            return "校验安装包失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            return ctx.getString(R.string.update_verify_failed_fmt, describe(t));
         }
     }
 
@@ -360,7 +516,7 @@ final class UpdateInstaller {
         try {
             ctx.startActivity(i);
         } catch (Throwable t) {
-            Toast.makeText(ctx, ctx.getString(R.string.update_install_failed_fmt, t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()), 1).show();
+            Toast.makeText(ctx, ctx.getString(R.string.update_install_failed_fmt, describe(t)), 1).show();
         }
     }
 

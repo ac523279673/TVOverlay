@@ -39,10 +39,16 @@ final class UiScale {
             return;
         }
         try {
-            Window window = activity.getWindow();
-            if (window == null) {
-                return;
-            }
+            applyImmersive(activity.getWindow());
+        } catch (Throwable th) {
+        }
+    }
+
+    static void applyImmersive(Window window) {
+        if (window == null) {
+            return;
+        }
+        try {
             if (Build.VERSION.SDK_INT >= 28) {
                 Api28.applyCutout(window);
             }

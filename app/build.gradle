@@ -8,8 +8,8 @@ android {
         applicationId "com.tv.overlay"
         minSdk 14
         targetSdk 33
-        versionCode 3
-        versionName "2.0.2"
+        versionCode 4
+        versionName "2.0.3"
     }
 
     buildTypes {
