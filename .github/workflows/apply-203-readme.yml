@@ -1,0 +1,32 @@
+name: Update TVOverlay 2.0.3 README
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/apply-203-readme.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Apply README update
+        run: |
+          set -e
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/readme.zip 'https://aka.doubaocdn.com/s/33efifCZXF'
+          unzip -o /tmp/readme.zip -d .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md README.en.md
+          if git diff --cached --quiet; then
+            echo 'No changes to commit'
+          else
+            git commit -m 'docs: update README for TVOverlay 2.0.3'
+            git push origin HEAD:main
+          fi
