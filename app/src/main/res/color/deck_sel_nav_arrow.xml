@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_focused="true" android:color="#FFFF7A45" />
-    <item android:state_selected="true" android:color="#FFFF7A45" />
-    <item android:color="#FF323942" />
+    <item
+        android:state_focused="true"
+        android:color="#ffff7a45"/>
+    <item
+        android:state_selected="true"
+        android:color="#ffff7a45"/>
+    <item android:color="#ff323942"/>
 </selector>

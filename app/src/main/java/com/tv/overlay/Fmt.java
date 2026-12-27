@@ -2,108 +2,152 @@ package com.tv.overlay;
 
 import java.util.Locale;
 
-/** 速率 / 流量格式化 */
+/* JADX INFO: loaded from: classes.dex */
 public final class Fmt {
-
     private Fmt() {
     }
 
-    /** 1234567 -> "1.23 MB/s" */
     public static String speed(long bytesPerSec) {
-        if (bytesPerSec < 0) return "--";
-        double v = bytesPerSec;
-        if (v < 1024) {
-            return String.format(Locale.US, "%d B/s", (long) v);
-        } else if (v < 1024 * 1024) {
-            double k = v / 1024.0;
-            return k < 10 ? String.format(Locale.US, "%.2f KB/s", k)
-                    : String.format(Locale.US, "%.1f KB/s", k);
-        } else if (v < 1024L * 1024 * 1024) {
-            double m = v / (1024.0 * 1024.0);
-            return m < 10 ? String.format(Locale.US, "%.2f MB/s", m)
-                    : String.format(Locale.US, "%.1f MB/s", m);
-        } else {
-            return String.format(Locale.US, "%.2f GB/s", v / (1024.0 * 1024.0 * 1024.0));
+        if (bytesPerSec < 0) {
+            return "--";
         }
+        double v = bytesPerSec;
+        if (v < 1024.0d) {
+            return String.format(Locale.US, "%d B/s", Long.valueOf((long) v));
+        }
+        if (v < 1048576.0d) {
+            Double.isNaN(v);
+            double k = v / 1024.0d;
+            return k < 10.0d ? String.format(Locale.US, "%.2f KB/s", Double.valueOf(k)) : String.format(Locale.US, "%.1f KB/s", Double.valueOf(k));
+        }
+        if (v < 1.073741824E9d) {
+            Double.isNaN(v);
+            double m = v / 1048576.0d;
+            return m < 10.0d ? String.format(Locale.US, "%.2f MB/s", Double.valueOf(m)) : String.format(Locale.US, "%.1f MB/s", Double.valueOf(m));
+        }
+        Locale locale = Locale.US;
+        Double.isNaN(v);
+        return String.format(locale, "%.2f GB/s", Double.valueOf(v / 1.073741824E9d));
     }
 
-    /** 累计流量 1234567 -> "1.18 MB" */
     public static String volume(long bytes) {
-        if (bytes < 0) return "--";
-        if (bytes < 1024) return bytes + " B";
-        double k = bytes / 1024.0;
-        if (k < 1024) return String.format(Locale.US, "%.1f KB", k);
-        double m = k / 1024.0;
-        if (m < 1024) return String.format(Locale.US, "%.1f MB", m);
-        double g = m / 1024.0;
-        return String.format(Locale.US, "%.2f GB", g);
+        if (bytes < 0) {
+            return "--";
+        }
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        double d = bytes;
+        Double.isNaN(d);
+        double k = d / 1024.0d;
+        if (k < 1024.0d) {
+            return String.format(Locale.US, "%.1f KB", Double.valueOf(k));
+        }
+        double m = k / 1024.0d;
+        if (m < 1024.0d) {
+            return String.format(Locale.US, "%.1f MB", Double.valueOf(m));
+        }
+        double g = m / 1024.0d;
+        return String.format(Locale.US, "%.2f GB", Double.valueOf(g));
     }
 
-    /** 悬浮窗用的速率：KB/s 起保留 1 位小数，数字与单位之间留空格，列宽由悬浮窗紧凑锁定 */
     public static String speedForOverlay(long bytesPerSec) {
-        if (bytesPerSec < 0) return "--";
-        double v = bytesPerSec;
-        if (v < 1024) return Math.round(v) + " B/s";
-        if (v < 1024 * 1024) return String.format(Locale.US, "%.1f KB/s", v / 1024.0);
-        if (v < 1024L * 1024 * 1024) {
-            return String.format(Locale.US, "%.1f MB/s", v / (1024.0 * 1024.0));
+        if (bytesPerSec < 0) {
+            return "--";
         }
-        return String.format(Locale.US, "%.1f GB/s", v / (1024.0 * 1024.0 * 1024.0));
+        double v = bytesPerSec;
+        if (v < 1024.0d) {
+            return Math.round(v) + " B/s";
+        }
+        if (v < 1048576.0d) {
+            Locale locale = Locale.US;
+            Double.isNaN(v);
+            return String.format(locale, "%.1f KB/s", Double.valueOf(v / 1024.0d));
+        }
+        if (v < 1.073741824E9d) {
+            Locale locale2 = Locale.US;
+            Double.isNaN(v);
+            return String.format(locale2, "%.1f MB/s", Double.valueOf(v / 1048576.0d));
+        }
+        Locale locale3 = Locale.US;
+        Double.isNaN(v);
+        return String.format(locale3, "%.1f GB/s", Double.valueOf(v / 1.073741824E9d));
     }
 
-    /** 悬浮窗用的码率：最多保留 1 位小数，数字与单位之间留空格 */
     public static String bitrateForOverlay(long bitsPerSec) {
-        if (bitsPerSec <= 0L) return "--";
-        if (bitsPerSec < 1000L) return bitsPerSec + " bps";
-        if (bitsPerSec < 1_000_000L) {
-            return trimNumber(bitsPerSec / 1000.0, 1) + " Kbps";
+        if (bitsPerSec <= 0) {
+            return "--";
         }
-        double mbps = bitsPerSec / 1_000_000.0;
+        if (bitsPerSec < 1000) {
+            return bitsPerSec + " bps";
+        }
+        if (bitsPerSec < 1000000) {
+            StringBuilder sb = new StringBuilder();
+            double d = bitsPerSec;
+            Double.isNaN(d);
+            return sb.append(trimNumber(d / 1000.0d, 1)).append(" Kbps").toString();
+        }
+        double d2 = bitsPerSec;
+        Double.isNaN(d2);
+        double mbps = d2 / 1000000.0d;
         return trimNumber(mbps, 1) + " Mbps";
     }
 
-    /** 码率：字节/秒 → Mbps（1 Mbps = 1,000,000 bit/s） */
     public static String bitrate(long bytesPerSec) {
-        if (bytesPerSec < 0) return "--";
-        double mbps = bytesPerSec * 8.0 / 1000000.0;
-        if (mbps < 100.0) return String.format(Locale.US, "%.1fMbps", mbps);
-        return String.format(Locale.US, "%.0fMbps", mbps);
+        if (bytesPerSec < 0) {
+            return "--";
+        }
+        double d = bytesPerSec;
+        Double.isNaN(d);
+        double mbps = (d * 8.0d) / 1000000.0d;
+        return mbps < 100.0d ? String.format(Locale.US, "%.1fMbps", Double.valueOf(mbps)) : String.format(Locale.US, "%.0fMbps", Double.valueOf(mbps));
     }
 
-    /** 播放器上报的精确码率：bit/s → Mbps / Kbps / bps（1 Mbps = 1,000,000 bit/s） */
     public static String bitrateBps(long bitsPerSec) {
-        if (bitsPerSec <= 0L) return "--";
-        if (bitsPerSec < 1000L) return bitsPerSec + "bps";
-        if (bitsPerSec < 1_000_000L) {
-            return trimNumber(bitsPerSec / 1000.0, 2) + "Kbps";
+        if (bitsPerSec <= 0) {
+            return "--";
         }
-        double mbps = bitsPerSec / 1_000_000.0;
-        if (mbps < 10.0) return trimNumber(mbps, 2) + "Mbps";
-        if (mbps < 100.0) return trimNumber(mbps, 1) + "Mbps";
-        return String.format(Locale.US, "%.0fMbps", mbps);
+        if (bitsPerSec < 1000) {
+            return bitsPerSec + "bps";
+        }
+        if (bitsPerSec < 1000000) {
+            StringBuilder sb = new StringBuilder();
+            double d = bitsPerSec;
+            Double.isNaN(d);
+            return sb.append(trimNumber(d / 1000.0d, 2)).append("Kbps").toString();
+        }
+        double d2 = bitsPerSec;
+        Double.isNaN(d2);
+        double mbps = d2 / 1000000.0d;
+        if (mbps < 10.0d) {
+            return trimNumber(mbps, 2) + "Mbps";
+        }
+        return mbps < 100.0d ? trimNumber(mbps, 1) + "Mbps" : String.format(Locale.US, "%.0fMbps", Double.valueOf(mbps));
     }
 
-    /** 缓冲时长：毫秒 → 1m06s / 6s / 1h02m03s */
     public static String durationMs(long ms) {
-        if (ms < 0L) return "--";
-        long totalSec = Math.round(ms / 1000.0);
-        long h = totalSec / 3600L;
-        long m = (totalSec % 3600L) / 60L;
-        long s = totalSec % 60L;
-        if (h > 0L) {
-            return String.format(Locale.US, "%dh%02dm%02ds", h, m, s);
+        if (ms < 0) {
+            return "--";
         }
-        if (m > 0L) {
-            return String.format(Locale.US, "%dm%02ds", m, s);
+        double d = ms;
+        Double.isNaN(d);
+        long totalSec = Math.round(d / 1000.0d);
+        long h = totalSec / 3600;
+        long m = (totalSec % 3600) / 60;
+        long s = totalSec % 60;
+        if (h > 0) {
+            return String.format(Locale.US, "%dh%02dm%02ds", Long.valueOf(h), Long.valueOf(m), Long.valueOf(s));
         }
-        return s + "s";
+        return m > 0 ? String.format(Locale.US, "%dm%02ds", Long.valueOf(m), Long.valueOf(s)) : s + "s";
     }
 
     private static String trimNumber(double v, int maxDecimals) {
-        String s = String.format(Locale.US, "%." + maxDecimals + "f", v);
-        if (s.indexOf('.') >= 0) {
-            while (s.endsWith("0")) s = s.substring(0, s.length() - 1);
-            if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        String s = String.format(Locale.US, "%." + maxDecimals + "f", Double.valueOf(v));
+        if (s.indexOf(46) >= 0) {
+            while (s.endsWith("0")) {
+                s = s.substring(0, s.length() - 1);
+            }
+            return s.endsWith(".") ? s.substring(0, s.length() - 1) : s;
         }
         return s;
     }

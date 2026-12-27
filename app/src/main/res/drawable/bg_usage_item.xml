@@ -1,35 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 应用行：深色卡片；遥控器选中为信号橙描边 + 左上微光 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_selected="true">
         <layer-list>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
-                        android:angle="315"
-                        android:startColor="#FF1B2028"
-                        android:endColor="#FF14181E" />
-                    <corners android:radius="16dp" />
+                        android:startColor="#ff1b2028"
+                        android:endColor="#ff14181e"
+                        android:angle="315"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#24ff7a45"
+                        android:endColor="#00ff7a45"
+                        android:angle="0"
                         android:type="radial"
                         android:centerX="0.05"
-                        android:centerY="0.0"
-                        android:gradientRadius="360dp"
-                        android:startColor="#24FF7A45"
-                        android:endColor="#00FF7A45" />
-                    <corners android:radius="16dp" />
+                        android:centerY="0"
+                        android:gradientRadius="360dp"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <stroke
                         android:width="2dp"
-                        android:color="#FFFF7A45" />
-                    <corners android:radius="16dp" />
+                        android:color="#ffff7a45"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
         </layer-list>
@@ -39,30 +39,31 @@
             <item>
                 <shape android:shape="rectangle">
                     <gradient
-                        android:angle="315"
-                        android:startColor="#FF1B2028"
-                        android:endColor="#FF14181E" />
-                    <corners android:radius="16dp" />
+                        android:startColor="#ff1b2028"
+                        android:endColor="#ff14181e"
+                        android:angle="315"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#24ff7a45"
+                        android:endColor="#00ff7a45"
+                        android:angle="0"
                         android:type="radial"
                         android:centerX="0.05"
-                        android:centerY="0.0"
-                        android:gradientRadius="360dp"
-                        android:startColor="#24FF7A45"
-                        android:endColor="#00FF7A45" />
-                    <corners android:radius="16dp" />
+                        android:centerY="0"
+                        android:gradientRadius="360dp"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <stroke
                         android:width="2dp"
-                        android:color="#FFFF7A45" />
-                    <corners android:radius="16dp" />
+                        android:color="#ffff7a45"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
         </layer-list>
@@ -70,13 +71,13 @@
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <gradient
-                android:angle="315"
-                android:startColor="#FF1B2028"
-                android:endColor="#FF14181E" />
+                android:startColor="#ff1b2028"
+                android:endColor="#ff14181e"
+                android:angle="315"/>
             <stroke
                 android:width="1dp"
-                android:color="#FF8A4B33" />
-            <corners android:radius="16dp" />
+                android:color="#ff8a4b33"/>
+            <corners android:radius="16dp"/>
         </shape>
     </item>
     <item>
@@ -84,23 +85,23 @@
             <item>
                 <shape android:shape="rectangle">
                     <gradient
-                        android:angle="270"
-                        android:startColor="#FF14181D"
-                        android:endColor="#FF0E1115" />
+                        android:startColor="#ff14181d"
+                        android:endColor="#ff0e1115"
+                        android:angle="270"/>
                     <stroke
                         android:width="1dp"
-                        android:color="#FF242A33" />
-                    <corners android:radius="16dp" />
+                        android:color="#ff242a33"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#0dffffff"
+                        android:endColor="#00ffffff"
                         android:angle="270"
-                        android:startColor="#0DFFFFFF"
-                        android:centerColor="#03FFFFFF"
-                        android:endColor="#00FFFFFF" />
-                    <corners android:radius="16dp" />
+                        android:centerColor="#03ffffff"/>
+                    <corners android:radius="16dp"/>
                 </shape>
             </item>
         </layer-list>

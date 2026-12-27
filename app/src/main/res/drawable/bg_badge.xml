@@ -1,27 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 版本徽标：磨砂胶囊 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
             <gradient
+                android:startColor="#3d5fd4ff"
+                android:endColor="#268b5cf6"
                 android:angle="315"
-                android:startColor="#3D5FD4FF"
-                android:centerColor="#2966D9FF"
-                android:endColor="#268B5CF6" />
+                android:centerColor="#2966d9ff"/>
             <stroke
                 android:width="1dp"
-                android:color="#70CFEEFF" />
-            <corners android:radius="20dp" />
+                android:color="#70cfeeff"/>
+            <corners android:radius="20dp"/>
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <gradient
+                android:startColor="#2effffff"
+                android:endColor="#00ffffff"
                 android:angle="270"
-                android:startColor="#2EFFFFFF"
-                android:centerColor="#00FFFFFF"
-                android:endColor="#00FFFFFF" />
-            <corners android:radius="20dp" />
+                android:centerColor="#00ffffff"/>
+            <corners android:radius="20dp"/>
         </shape>
     </item>
 </layer-list>

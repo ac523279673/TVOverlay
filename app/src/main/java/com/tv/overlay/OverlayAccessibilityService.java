@@ -6,13 +6,12 @@ import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.ContentObserver;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -20,30 +19,38 @@ import android.util.Log;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 
-import java.util.List;
-
-/**
- * 无障碍悬浮窗宿主。
- *
- * 小米电视（澎湃OS / MIUI TV）的 MitvWindowManager 在应用退出前台或待机时会检查系统窗口，
- * 只要应用仍持有悬浮窗（实测包括 TYPE_ACCESSIBILITY_OVERLAY，logcat 里会出现
- * "has system window, so kill it"），就强停整个应用并把无障碍服务从启用列表里删掉。
- *
- * 因为真正的触发点是「本应用自己的设置页/排行页离开前台」和「待机息屏」，
- * 这些时机先同步摘掉悬浮窗、避开系统检查，稍后再挂回；从其它应用回桌面不受影响。
- *
- * v1.10 起只保留悬浮窗宿主、保活触发和「飞牛TV 播放页是否在前台」的窗口状态判断；
- * 不读取任何窗口文字内容，不发送按键，也不依赖无障碍自动化。
- */
+/* JADX INFO: loaded from: classes.dex */
 public class OverlayAccessibilityService extends AccessibilityService {
-
+    private static final long GUARD_DEBOUNCE_MS = 1200;
+    private static final long GUARD_MIN_INTERVAL_MS = 2500;
+    private static final long GUARD_REBIND_DELAY_MS = 1500;
+    private static final long GUARD_REBIND_INTERVAL_MS = 30000;
+    private static final String TAG = "TVOverlay";
+    private static Context sGuardApp;
     private static volatile OverlayAccessibilityService sInstance;
-    /** 飞牛TV 播放页是否在前台（仅窗口状态事件，不读取界面内容） */
-    private static volatile boolean sFntvPlayerForeground = false;
-
+    private static ContentObserver sListObserver;
     private String homePackage;
+    private String lastWindowPackage;
+    private static volatile boolean sFntvPlayerForeground = false;
+    private static final Object sGuardLock = new Object();
+    private static final Handler sGuardHandler = new Handler(Looper.getMainLooper());
+    private static long sLastGuardAt = 0;
+    private static long sLastRebindAt = 0;
+    private static long sIntentionalRebindUntil = 0;
+    private static boolean sRebindInFlight = false;
+    private static final Runnable sGuardCheckTask = new Runnable() { // from class: com.tv.overlay.OverlayAccessibilityService.1
+        @Override // java.lang.Runnable
+        public void run() {
+            Context app;
+            synchronized (OverlayAccessibilityService.sGuardLock) {
+                app = OverlayAccessibilityService.sGuardApp;
+            }
+            if (app != null) {
+                OverlayAccessibilityService.guardNow(app);
+            }
+        }
+    };
 
-    /** 当前已由系统绑定的服务实例；未开启或尚未连接时为 null */
     public static OverlayAccessibilityService get() {
         return sInstance;
     }
@@ -53,93 +60,65 @@ public class OverlayAccessibilityService extends AccessibilityService {
     }
 
     private static void setFntvPlayerForeground(boolean fg) {
-        if (sFntvPlayerForeground == fg) return;
+        if (sFntvPlayerForeground == fg) {
+            return;
+        }
         sFntvPlayerForeground = fg;
         RootCaptureProbe.setTargetForeground(fg);
         try {
             OverlayService.requestSpecsRefresh();
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
     }
 
-    /** Android 6.0（API 23）起才提供无障碍悬浮窗与小米电视 / 澎湃 OS 保活 */
     public static boolean supportsAccessibilityOverlay() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M;
+        return Build.VERSION.SDK_INT >= 23;
     }
 
-    /**
-     * 用户是否已在系统设置里开启本无障碍服务。
-     * 直接读 Secure 设置，不依赖 AccessibilityManager 的列表缓存（部分电视 ROM 刷新不及时）。
-     */
     public static boolean isEnabled(Context ctx) {
-        if (ctx == null || !supportsAccessibilityOverlay()) return false;
+        if (ctx == null || !supportsAccessibilityOverlay()) {
+            return false;
+        }
         try {
-            if (Settings.Secure.getInt(ctx.getContentResolver(),
-                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 1) {
+            if (Settings.Secure.getInt(ctx.getContentResolver(), "accessibility_enabled", 0) != 1) {
                 return false;
             }
-            String list = Settings.Secure.getString(ctx.getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            if (TextUtils.isEmpty(list)) return false;
-            ComponentName me = new ComponentName(ctx.getPackageName(),
-                    OverlayAccessibilityService.class.getName());
+            String list = Settings.Secure.getString(ctx.getContentResolver(), "enabled_accessibility_services");
+            if (TextUtils.isEmpty(list)) {
+                return false;
+            }
+            ComponentName me = new ComponentName(ctx.getPackageName(), OverlayAccessibilityService.class.getName());
             String full = me.flattenToString();
             String shortName = me.flattenToShortString();
             for (String item : list.split(":")) {
-                if (full.equalsIgnoreCase(item) || shortName.equalsIgnoreCase(item)) return true;
+                if (full.equalsIgnoreCase(item) || shortName.equalsIgnoreCase(item)) {
+                    return true;
+                }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
         return false;
     }
 
-    private static final String TAG = "TVOverlay";
-    /** 无障碍启用列表的守护：去抖、最小间隔、重绑节流（参考 Aerial GuardSetup 的节奏） */
-    private static final long GUARD_DEBOUNCE_MS = 1200L;
-    private static final long GUARD_MIN_INTERVAL_MS = 2500L;
-    private static final long GUARD_REBIND_INTERVAL_MS = 30000L;
-    private static final long GUARD_REBIND_DELAY_MS = 1500L;
-    private static final Object sGuardLock = new Object();
-    private static final Handler sGuardHandler = new Handler(Looper.getMainLooper());
-    private static ContentObserver sListObserver;
-    private static Context sGuardApp;
-    private static long sLastGuardAt = 0L;
-    private static long sLastRebindAt = 0L;
-    private static long sIntentionalRebindUntil = 0L;
-    private static boolean sRebindInFlight = false;
-
-    private static final Runnable sGuardCheckTask = new Runnable() {
-        @Override
-        public void run() {
-            Context app;
-            synchronized (sGuardLock) {
-                app = sGuardApp;
-            }
-            if (app != null) guardNow(app);
-        }
-    };
-
-    /**
-     * 注册安全设置监听（Aerial GuardSetup.watchEnabledList 同款）：系统/固件把本无障碍服务
-     * 从 enabled_accessibility_services 移除，或把 accessibility_enabled 置 0 时，立刻补回。
-     */
     static void watchEnabledList(Context ctx) {
-        if (ctx == null || !supportsAccessibilityOverlay()) return;
+        if (ctx == null || !supportsAccessibilityOverlay()) {
+            return;
+        }
         final Context app = ctx.getApplicationContext();
         synchronized (sGuardLock) {
-            if (sListObserver != null) return;
+            if (sListObserver != null) {
+                return;
+            }
             try {
-                ContentObserver observer = new ContentObserver(sGuardHandler) {
-                    @Override
+                ContentObserver observer = new ContentObserver(sGuardHandler) { // from class: com.tv.overlay.OverlayAccessibilityService.2
+                    @Override // android.database.ContentObserver
                     public void onChange(boolean selfChange) {
-                        scheduleGuardCheck(app);
+                        OverlayAccessibilityService.scheduleGuardCheck(app);
                     }
                 };
                 ContentResolver cr = app.getContentResolver();
-                cr.registerContentObserver(Settings.Secure.getUriFor(
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, observer);
-                cr.registerContentObserver(Settings.Secure.getUriFor(
-                        Settings.Secure.ACCESSIBILITY_ENABLED), false, observer);
+                cr.registerContentObserver(Settings.Secure.getUriFor("enabled_accessibility_services"), false, observer);
+                cr.registerContentObserver(Settings.Secure.getUriFor("accessibility_enabled"), false, observer);
                 sListObserver = observer;
                 sGuardApp = app;
             } catch (Throwable t) {
@@ -148,71 +127,69 @@ public class OverlayAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static void scheduleGuardCheck(Context app) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void scheduleGuardCheck(Context app) {
         sGuardHandler.removeCallbacks(sGuardCheckTask);
         long delay = GUARD_DEBOUNCE_MS;
         long until = sIntentionalRebindUntil - SystemClock.uptimeMillis();
-        if (until > delay) delay = until + 250L;
+        if (until > GUARD_DEBOUNCE_MS) {
+            delay = until + 250;
+        }
         sGuardHandler.postDelayed(sGuardCheckTask, Math.max(delay, 200L));
     }
 
-    /**
-     * 异步检查一次守护状态：需要时补回启用列表；列表还在但服务没连上则强制重绑。
-     * 仅在「悬浮窗开关仍开着」且「此前用户确实开启过无障碍」时执行。
-     */
     static void guardNow(Context ctx) {
-        if (ctx == null || !supportsAccessibilityOverlay()) return;
+        if (ctx == null || !supportsAccessibilityOverlay()) {
+            return;
+        }
         final Context app = ctx.getApplicationContext();
         watchEnabledList(app);
         Prefs prefs = new Prefs(app);
-        if (!prefs.anyOverlayEnabled() || !prefs.accessibilityUsed()) return;
-        if (!hasWriteSecureSettings(app)) return;
-        long now = SystemClock.elapsedRealtime();
-        synchronized (sGuardLock) {
-            if (now - sLastGuardAt < GUARD_MIN_INTERVAL_MS) return;
-            sLastGuardAt = now;
-        }
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    guardOnce(app);
-                } catch (Throwable t) {
-                    Log.w(TAG, "a11y guard: check failed", t);
+        if (prefs.anyOverlayEnabled() && prefs.accessibilityUsed() && hasWriteSecureSettings(app)) {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (sGuardLock) {
+                if (now - sLastGuardAt < GUARD_MIN_INTERVAL_MS) {
+                    return;
                 }
+                sLastGuardAt = now;
+                new Thread(new Runnable() { // from class: com.tv.overlay.OverlayAccessibilityService.3
+                    @Override // java.lang.Runnable
+                    public void run() {
+                        try {
+                            OverlayAccessibilityService.guardOnce(app);
+                        } catch (Throwable t) {
+                            Log.w(OverlayAccessibilityService.TAG, "a11y guard: check failed", t);
+                        }
+                    }
+                }, "a11y-guard").start();
             }
-        }, "a11y-guard").start();
+        }
     }
 
-    /** 同步适配器本身就在后台线程，直接执行守护检查 */
     static void guardOnBackground(Context ctx) {
-        if (ctx == null || !supportsAccessibilityOverlay()) return;
+        if (ctx == null || !supportsAccessibilityOverlay()) {
+            return;
+        }
         Context app = ctx.getApplicationContext();
         watchEnabledList(app);
         Prefs prefs = new Prefs(app);
-        if (!prefs.anyOverlayEnabled() || !prefs.accessibilityUsed()) return;
-        if (!hasWriteSecureSettings(app)) return;
-        try {
-            guardOnce(app);
-        } catch (Throwable t) {
-            Log.w(TAG, "a11y guard: background check failed", t);
+        if (prefs.anyOverlayEnabled() && prefs.accessibilityUsed() && hasWriteSecureSettings(app)) {
+            try {
+                guardOnce(app);
+            } catch (Throwable t) {
+                Log.w(TAG, "a11y guard: background check failed", t);
+            }
         }
     }
 
-    private static void guardOnce(Context app) {
-        if (ensureEnabledFromSecureSettings(app)) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void guardOnce(Context app) {
+        if (ensureEnabledFromSecureSettings(app)) {
+            return;
+        }
         rebindIfStalled(app);
     }
 
-    /**
-     * Aerial 式保活（仅当用户通过 adb 授予了 WRITE_SECURE_SETTINGS 时可用）：
-     * 小米/澎湃OS 强停应用时会把本无障碍服务从系统启用列表里删掉。守护被唤醒后调用这里，
-     * 把本服务重新写回 enabled_accessibility_services 并打开总开关，系统随即重新绑定本服务。
-     *
-     * 只在「悬浮窗仍为开启状态」且「此前确实由用户开启过无障碍」时执行，与 Aerial 的 Home Guard
-     * 保活一致：只要应用内的悬浮窗开关还开着，系统把无障碍删掉就补回去；要停止请在本应用里关闭悬浮窗。
-     * 必须在后台线程调用（内部有短暂 sleep 等系统设置落盘）。
-     */
     static boolean ensureEnabledFromSecureSettings(Context ctx) {
         if (ctx == null || !supportsAccessibilityOverlay()) return false;
         try {
@@ -264,210 +241,225 @@ public class OverlayAccessibilityService extends AccessibilityService {
      * 两次写入太近会被系统合并成一次、看起来没有变化，所以这里与 Aerial 一样分两次写。
      * 30 秒最多一次，且只在「已开启、此前开过无障碍、当前确实没有绑定」时执行。
      */
-    static boolean rebindIfStalled(final Context ctx) {
-        if (ctx == null || !supportsAccessibilityOverlay()) return false;
-        final Context app = ctx.getApplicationContext();
+    static boolean rebindIfStalled(Context ctx) {
+        if (ctx == null || !supportsAccessibilityOverlay()) {
+            return false;
+        }
+        Context app = ctx.getApplicationContext();
         try {
             Prefs prefs = new Prefs(app);
-            if (!prefs.anyOverlayEnabled() || !prefs.accessibilityUsed()) return false;
-            if (sInstance != null || !isEnabled(app)) return false;
-            if (!hasWriteSecureSettings(app)) return false;
+            if (!prefs.anyOverlayEnabled() || !prefs.accessibilityUsed() || sInstance != null || !isEnabled(app) || !hasWriteSecureSettings(app)) {
+                return false;
+            }
             long now = SystemClock.elapsedRealtime();
             synchronized (sGuardLock) {
-                if (sRebindInFlight) return false;
-                if (now - sLastRebindAt < GUARD_REBIND_INTERVAL_MS) return false;
+                if (sRebindInFlight) {
+                    return false;
+                }
+                if (now - sLastRebindAt < GUARD_REBIND_INTERVAL_MS) {
+                    return false;
+                }
                 sLastRebindAt = now;
                 sRebindInFlight = true;
-                sIntentionalRebindUntil = SystemClock.uptimeMillis()
-                        + GUARD_REBIND_DELAY_MS + 2000L;
-            }
-            final ContentResolver cr = app.getContentResolver();
-            final ComponentName me = new ComponentName(app.getPackageName(),
-                    OverlayAccessibilityService.class.getName());
-            final String full = me.flattenToString();
-            final String shortName = me.flattenToShortString();
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    othersWithout(Settings.Secure.getString(cr,
-                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), full, shortName));
-            sGuardHandler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        String nowList = Settings.Secure.getString(cr,
-                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-                        String rest = othersWithout(nowList, full, shortName);
-                        String next = TextUtils.isEmpty(rest) ? full : (rest + ":" + full);
-                        Settings.Secure.putString(cr,
-                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next);
-                        Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1);
-                    } catch (Throwable t) {
-                        Log.w(TAG, "a11y guard: rebind restore failed", t);
-                    } finally {
-                        synchronized (sGuardLock) {
-                            sRebindInFlight = false;
-                            sIntentionalRebindUntil = 0L;
+                sIntentionalRebindUntil = SystemClock.uptimeMillis() + GUARD_REBIND_DELAY_MS + 2000;
+                final ContentResolver cr = app.getContentResolver();
+                ComponentName me = new ComponentName(app.getPackageName(), OverlayAccessibilityService.class.getName());
+                final String full = me.flattenToString();
+                final String shortName = me.flattenToShortString();
+                Settings.Secure.putString(cr, "enabled_accessibility_services", othersWithout(Settings.Secure.getString(cr, "enabled_accessibility_services"), full, shortName));
+                sGuardHandler.postDelayed(new Runnable() { // from class: com.tv.overlay.OverlayAccessibilityService.4
+                    @Override // java.lang.Runnable
+                    public void run() {
+                        try {
+                            String nowList = Settings.Secure.getString(cr, "enabled_accessibility_services");
+                            String rest = OverlayAccessibilityService.othersWithout(nowList, full, shortName);
+                            String next = TextUtils.isEmpty(rest) ? full : rest + ":" + full;
+                            Settings.Secure.putString(cr, "enabled_accessibility_services", next);
+                            Settings.Secure.putInt(cr, "accessibility_enabled", 1);
+                            synchronized (OverlayAccessibilityService.sGuardLock) {
+                                OverlayAccessibilityService.sRebindInFlight = false;
+                                OverlayAccessibilityService.sIntentionalRebindUntil = 0L;
+                            }
+                        } catch (Throwable t) {
+                            try {
+                                Log.w(OverlayAccessibilityService.TAG, "a11y guard: rebind restore failed", t);
+                            } finally {
+                                synchronized (OverlayAccessibilityService.sGuardLock) {
+                                    OverlayAccessibilityService.sRebindInFlight = false;
+                                    OverlayAccessibilityService.sIntentionalRebindUntil = 0L;
+                                }
+                            }
                         }
                     }
-                }
-            }, GUARD_REBIND_DELAY_MS);
-            return true;
-        } catch (Throwable t) {
+                }, GUARD_REBIND_DELAY_MS);
+                return true;
+            }
+        } catch (Throwable th) {
             synchronized (sGuardLock) {
                 sRebindInFlight = false;
                 sIntentionalRebindUntil = 0L;
+                return false;
             }
-            return false;
         }
     }
 
-    /** 保留其它应用的无障碍服务，只排除本服务 */
-    private static String othersWithout(String list, String full, String shortName) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static String othersWithout(String list, String full, String shortName) {
         StringBuilder rest = new StringBuilder();
         if (!TextUtils.isEmpty(list)) {
             for (String item : list.split(":")) {
-                if (item.isEmpty() || full.equalsIgnoreCase(item) || shortName.equalsIgnoreCase(item)) {
-                    continue;
+                if (!item.isEmpty() && !full.equalsIgnoreCase(item) && !shortName.equalsIgnoreCase(item)) {
+                    if (rest.length() > 0) {
+                        rest.append(':');
+                    }
+                    rest.append(item);
                 }
-                if (rest.length() > 0) rest.append(':');
-                rest.append(item);
             }
         }
         return rest.toString();
     }
 
     private static boolean hasWriteSecureSettings(Context ctx) {
+        int granted;
         try {
-            int granted;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (Build.VERSION.SDK_INT >= 23) {
                 granted = ctx.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS");
             } else {
-                granted = ctx.checkPermission("android.permission.WRITE_SECURE_SETTINGS",
-                        android.os.Process.myPid(), android.os.Process.myUid());
+                granted = ctx.checkPermission("android.permission.WRITE_SECURE_SETTINGS", Process.myPid(), Process.myUid());
             }
-            return granted == PackageManager.PERMISSION_GRANTED;
-        } catch (Throwable t) {
+            return granted == 0;
+        } catch (Throwable th) {
             return false;
         }
     }
 
-    /** 供 OverlayService 把悬浮窗挂到无障碍窗口层用的 WindowManager */
     public WindowManager overlayWindowManager() {
-        return (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        return (WindowManager) getSystemService("window");
     }
 
-    @Override
+    @Override // android.app.Service
     public void onCreate() {
         super.onCreate();
-        if (!supportsAccessibilityOverlay()) return;
-        // 服务被系统绑定/进程因无障碍被拉起时，第一时间挂上启用列表监听
-        watchEnabledList(this);
+        if (supportsAccessibilityOverlay()) {
+            watchEnabledList(this);
+        }
     }
 
-    @Override
+    @Override // android.accessibilityservice.AccessibilityService
     protected void onServiceConnected() {
         super.onServiceConnected();
-        if (!supportsAccessibilityOverlay()) return;
-        sInstance = this;
-        synchronized (sGuardLock) {
-            sRebindInFlight = false;
-            sIntentionalRebindUntil = 0L;
+        if (supportsAccessibilityOverlay()) {
+            sInstance = this;
+            synchronized (sGuardLock) {
+                sRebindInFlight = false;
+                sIntentionalRebindUntil = 0L;
+            }
+            watchEnabledList(this);
+            try {
+                new Prefs(this).setAccessibilityUsed(true);
+            } catch (Throwable th) {
+            }
+            resolveHomePackage();
+            configureServiceInfo();
+            RevivalSetup.ensureSync(this);
+            OverlayService.onAccessibilityConnected();
+            OverlayService.reviveIfNeeded(this);
         }
-        watchEnabledList(this);
-        try {
-            new Prefs(this).setAccessibilityUsed(true);
-        } catch (Throwable ignored) {
-        }
-        resolveHomePackage();
-        configureServiceInfo();
-        RevivalSetup.ensureSync(this);
-        OverlayService.onAccessibilityConnected();
-        // 开机时系统可能早于 BOOT_COMPLETED 绑定无障碍服务：这里也兜底拉一次
-        OverlayService.reviveIfNeeded(this);
     }
 
     private void resolveHomePackage() {
         try {
-            Intent home = new Intent(Intent.ACTION_MAIN);
-            home.addCategory(Intent.CATEGORY_HOME);
-            ResolveInfo ri = getPackageManager()
-                    .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            Intent home = new Intent("android.intent.action.MAIN");
+            home.addCategory("android.intent.category.HOME");
+            ResolveInfo ri = getPackageManager().resolveActivity(home, 65536);
             if (ri != null && ri.activityInfo != null) {
-                homePackage = ri.activityInfo.packageName;
+                this.homePackage = ri.activityInfo.packageName;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
     }
 
     private void configureServiceInfo() {
+        AccessibilityServiceInfo info;
         try {
-            // getServiceInfo 是 API 16 才有的；4.0/4.1 上不启用无障碍保活
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-                AccessibilityServiceInfo info = getServiceInfo();
-                if (info == null) return;
-                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
-                info.notificationTimeout = 300;
-                info.flags = 0;
-                setServiceInfo(info);
+            if (Build.VERSION.SDK_INT < 16 || (info = getServiceInfo()) == null) {
+                return;
             }
-        } catch (Throwable ignored) {
+            info.eventTypes = 32;
+            info.notificationTimeout = 300L;
+            info.flags = 0;
+            setServiceInfo(info);
+        } catch (Throwable th) {
         }
     }
 
-    @Override
+    @Override // android.accessibilityservice.AccessibilityService
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!supportsAccessibilityOverlay() || event == null) return;
-        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
-        // 兜底拉起：悬浮窗该显示却没在跑时（比如开机广播被 ROM 拦了、进程被清掉），
-        // 窗口一变就试着重启悬浮窗服务。
-        OverlayService.reviveIfNeeded(this);
-        CharSequence pcs = event.getPackageName();
-        if (pcs == null) return;
-        String pkg = pcs.toString();
-        if (pkg.length() == 0 || "com.android.systemui".equals(pkg)) return;
-        CharSequence clsCs = event.getClassName();
-        String cls = clsCs == null ? "" : clsCs.toString();
-
-        if (RootCaptureProbe.FNTV_PACKAGE.equals(pkg)) {
-            if (cls.contains("PlayerActivity")) {
-                setFntvPlayerForeground(true);
-            } else if (cls.contains("Activity")) {
-                // 离开播放页进入飞牛TV其它 Activity（首页/详情/搜索等）
-                setFntvPlayerForeground(false);
+        if (supportsAccessibilityOverlay() && event != null && event.getEventType() == 32) {
+            OverlayService.reviveIfNeeded(this);
+            CharSequence pcs = event.getPackageName();
+            if (pcs == null) {
+                return;
             }
-            // 其它弹窗/过渡窗口不改变播放页判定
-            return;
-        }
-        if (pkg.equals(getPackageName()) || (homePackage != null && pkg.equals(homePackage))) {
+            String pkg = pcs.toString();
+            if (pkg.length() == 0 || "com.android.systemui".equals(pkg)) {
+                return;
+            }
+            CharSequence clsCs = event.getClassName();
+            String cls = clsCs == null ? "" : clsCs.toString();
+            if ("com.trim.tv".equals(pkg)) {
+                if (cls.contains("PlayerActivity")) {
+                    setFntvPlayerForeground(true);
+                    this.lastWindowPackage = pkg;
+                    SystemCaptureProbe.onForegroundWindowChanged(pkg, false);
+                    RootCaptureProbe.onForegroundWindowChanged(pkg, false);
+                    return;
+                } else {
+                    if (cls.contains("Activity")) {
+                        setFntvPlayerForeground(false);
+                        this.lastWindowPackage = pkg;
+                        SystemCaptureProbe.onForegroundWindowChanged(pkg, false);
+                        RootCaptureProbe.onForegroundWindowChanged(pkg, false);
+                        return;
+                    }
+                    return;
+                }
+            }
+            boolean homeOrSelf = pkg.equals(getPackageName())
+                    || (this.homePackage != null && pkg.equals(this.homePackage));
             setFntvPlayerForeground(false);
-            return;
+            if ((homeOrSelf || cls.contains("Activity")) && !pkg.equals(this.lastWindowPackage)) {
+                this.lastWindowPackage = pkg;
+                SystemCaptureProbe.onForegroundWindowChanged(pkg, homeOrSelf);
+                RootCaptureProbe.onForegroundWindowChanged(pkg, homeOrSelf);
+            }
         }
-        // 切到其它 App：离开飞牛TV 播放页
-        setFntvPlayerForeground(false);
     }
 
-    @Override
+    @Override // android.accessibilityservice.AccessibilityService
     public void onInterrupt() {
     }
 
-    @Override
+    @Override // android.app.Service
     public boolean onUnbind(Intent intent) {
-        if (!supportsAccessibilityOverlay()) return super.onUnbind(intent);
-        if (sInstance == this) sInstance = null;
+        if (!supportsAccessibilityOverlay()) {
+            return super.onUnbind(intent);
+        }
+        if (sInstance == this) {
+            sInstance = null;
+        }
         setFntvPlayerForeground(false);
-        // 注意：不在这里清掉 accessibilityUsed。小米/澎湃OS 强停应用时可能先把无障碍移出启用列表
-        // 再杀进程，若此时清标记，同步保活就无法把无障碍补回去了（与 Aerial 的 Home Guard 行为一致）。
-        // 只要应用内的「悬浮窗」开关还开着，保活就有权把之前开过的无障碍补回来。
         OverlayService.onAccessibilityDisconnected();
-        // 系统/固件解绑后延迟检查：若只是服务卡住但设置还在，按 Aerial 的方式重绑；
-        // 若设置也被删掉，则由内容监听/同步/通知监听在进程存活时补回。
         watchEnabledList(this);
         scheduleGuardCheck(getApplicationContext());
         return super.onUnbind(intent);
     }
 
-    @Override
+    @Override // android.app.Service
     public void onDestroy() {
-        if (sInstance == this) sInstance = null;
+        if (sInstance == this) {
+            sInstance = null;
+        }
         setFntvPlayerForeground(false);
         super.onDestroy();
     }

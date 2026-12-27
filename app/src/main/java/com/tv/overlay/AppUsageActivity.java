@@ -2,8 +2,8 @@ package com.tv.overlay;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.res.Resources;
-import android.graphics.Color;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
@@ -11,112 +11,99 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
-import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
-import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListAdapter;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
-
 import java.text.Collator;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
-/**
- * 应用流量排行。
- *
- * 顶部提供搜索框与两个排序按钮（名称 / 流量），点击切换排序条件和升/降序。
- * 每行显示总流量、上下行细分以及本次开机的内外网拆分。
- * 选中某个应用按 OK 键可查看详情。
- */
+/* JADX INFO: loaded from: classes.dex */
 public class AppUsageActivity extends Activity {
-
-    static volatile boolean isActive = false;
-
-    private static final int MODE_BOOT = 0;
-    private static final int MODE_7D = 1;
     private static final int MODE_30D = 2;
-
-    private static final int SORT_TRAFFIC_DESC = 0;
-    private static final int SORT_TRAFFIC_ASC = 1;
+    private static final int MODE_7D = 1;
+    private static final int MODE_BOOT = 0;
     private static final int SORT_NAME_ASC = 2;
     private static final int SORT_NAME_DESC = 3;
-
-    private int mode = MODE_BOOT;
-    private int sort = SORT_TRAFFIC_DESC;
-    private boolean nameDesc = false;
-    private boolean trafficDesc = true;
-
-    private final Handler handler = new Handler(Looper.getMainLooper());
-
-    @Override
-    protected void attachBaseContext(android.content.Context base) {
-        super.attachBaseContext(UiScale.wrapBaseContext(base));
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) UiScale.applyImmersive(this);
-    }
-
-    /** 全部查询结果（排序后作为筛选源） */
-    private final List<AppUsageRepository.AppUsage> allData = new ArrayList<>();
-    /** 当前展示（经过搜索筛选与排序） */
-    private final List<AppUsageRepository.AppUsage> data = new ArrayList<>();
-
+    private static final int SORT_TRAFFIC_ASC = 1;
+    private static final int SORT_TRAFFIC_DESC = 0;
+    static volatile boolean isActive = false;
     private Adapter adapter;
-    private TextView tvEmpty;
-    private TextView tvSummaryHead;
-    private TextView tvSummarySource;
-    private TextView tvSummaryTotal;
-    private TextView tvSummaryRx;
-    private TextView tvSummaryTx;
-    private TextView tvSummarySplit;
-    private EditText searchBox;
-    private ListView list;
     private Button btnRange;
+    private ListView list;
+    private Prefs prefs;
+    private long rangeStart;
+    private EditText searchBox;
+    private String selectedPkg;
     private TextView sortNameChip;
     private TextView sortTrafficChip;
-    private Prefs prefs;
-
-    private long rangeStart;
-    private String selectedPkg;
+    private TextView tvEmpty;
+    private TextView tvSummaryHead;
+    private TextView tvSummaryRx;
+    private TextView tvSummarySource;
+    private TextView tvSummarySplit;
+    private TextView tvSummaryTotal;
+    private TextView tvSummaryTx;
+    private int mode = 0;
+    private int sort = 0;
+    private boolean nameDesc = false;
+    private boolean trafficDesc = true;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final List<AppUsageRepository.AppUsage> allData = new ArrayList();
+    private final List<AppUsageRepository.AppUsage> data = new ArrayList();
     private String query = "";
     private boolean firstLoad = true;
     private volatile boolean loading = false;
+    private int reloadSeq = 0;
     private volatile boolean alive = true;
     private boolean uiResumed = false;
-
     private final Collator collator = Collator.getInstance(Locale.getDefault());
-
-    private final Runnable refreshTask = new Runnable() {
-        @Override
+    private final Runnable refreshTask = new Runnable() { // from class: com.tv.overlay.AppUsageActivity.1
+        @Override // java.lang.Runnable
         public void run() {
-            reload();
-            if (alive) handler.postDelayed(this, 10000L);
+            AppUsageActivity.this.reload();
+            if (AppUsageActivity.this.alive) {
+                AppUsageActivity.this.handler.postDelayed(this, 10000L);
+            }
         }
     };
 
-    @Override
+    @Override // android.app.Activity, android.view.ContextThemeWrapper, android.content.ContextWrapper
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(UiScale.wrapBaseContext(base));
+    }
+
+    @Override // android.app.Activity, android.view.Window.Callback
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            UiScale.applyImmersive(this);
+        }
+    }
+
+    @Override // android.app.Activity
     protected void onCreate(Bundle savedInstanceState) {
         UiScale.applyImmersive(this);
         super.onCreate(savedInstanceState);
@@ -125,169 +112,254 @@ public class AppUsageActivity extends Activity {
         UiScale.applyImmersive(this);
         Compat.setBg(findViewById(R.id.usage_root), new DeckBackgroundDrawable(this));
         Fonts.apply(this, getWindow().getDecorView());
-
         ShizukuController.init(this);
         TrafficSplitTracker.ensureStarted(this);
-
-        prefs = new Prefs(this);
-        sort = prefs.usageSort();
-        nameDesc = sort == SORT_NAME_DESC;
-        trafficDesc = sort != SORT_TRAFFIC_ASC;
-
-        tvSummaryHead = findViewById(R.id.tv_summary_head);
-        tvSummarySource = findViewById(R.id.tv_summary_source);
-        tvSummaryTotal = findViewById(R.id.tv_summary_total);
-        tvSummaryRx = findViewById(R.id.tv_summary_rx);
-        tvSummaryTx = findViewById(R.id.tv_summary_tx);
-        tvSummarySplit = findViewById(R.id.tv_summary_split);
-        tvEmpty = findViewById(R.id.tv_empty);
-        searchBox = findViewById(R.id.et_search);
-        btnRange = findViewById(R.id.btn_range);
-        list = findViewById(R.id.list);
-
-        searchBox.setCompoundDrawablesWithIntrinsicBounds(
-                new UsageGlyphDrawable(this, UsageGlyphDrawable.SEARCH, 0xFF8D96A3),
-                null, null, null);
-        searchBox.setCompoundDrawablePadding(dp(10));
-        btnRange.setCompoundDrawablesWithIntrinsicBounds(
-                new UsageGlyphDrawable(this, UsageGlyphDrawable.CLOCK, 0xFF63E0B3),
-                null, null, null);
-        btnRange.setCompoundDrawablePadding(dp(7));
-        Button btnBack = findViewById(R.id.btn_back);
-        btnBack.setCompoundDrawablesWithIntrinsicBounds(
-                new UsageGlyphDrawable(this, UsageGlyphDrawable.BACK, 0xFFB8C0CC),
-                null, null, null);
+        this.prefs = new Prefs(this);
+        this.sort = this.prefs.usageSort();
+        this.nameDesc = this.sort == 3;
+        this.trafficDesc = this.sort != 1;
+        this.tvSummaryHead = (TextView) findViewById(R.id.tv_summary_head);
+        this.tvSummarySource = (TextView) findViewById(R.id.tv_summary_source);
+        this.tvSummaryTotal = (TextView) findViewById(R.id.tv_summary_total);
+        this.tvSummaryRx = (TextView) findViewById(R.id.tv_summary_rx);
+        this.tvSummaryTx = (TextView) findViewById(R.id.tv_summary_tx);
+        this.tvSummarySplit = (TextView) findViewById(R.id.tv_summary_split);
+        this.tvEmpty = (TextView) findViewById(R.id.tv_empty);
+        this.searchBox = (EditText) findViewById(R.id.et_search);
+        this.btnRange = (Button) findViewById(R.id.btn_range);
+        this.list = (ListView) findViewById(R.id.list);
+        this.searchBox.setCompoundDrawablesWithIntrinsicBounds(new UsageGlyphDrawable(this, 0, -7498077), (Drawable) null, (Drawable) null, (Drawable) null);
+        this.searchBox.setCompoundDrawablePadding(dp(10));
+        this.btnRange.setCompoundDrawablesWithIntrinsicBounds(new UsageGlyphDrawable(this, 1, -10231629), (Drawable) null, (Drawable) null, (Drawable) null);
+        this.btnRange.setCompoundDrawablePadding(dp(7));
+        Button btnBack = (Button) findViewById(R.id.btn_back);
+        btnBack.setCompoundDrawablesWithIntrinsicBounds(new UsageGlyphDrawable(this, 2, -4669236), (Drawable) null, (Drawable) null, (Drawable) null);
         btnBack.setCompoundDrawablePadding(dp(7));
-
-        sortNameChip = findViewById(R.id.sort_name);
-        sortTrafficChip = findViewById(R.id.sort_traffic);
-        sortNameChip.setOnClickListener(v -> onSortChipClick(true));
-        sortTrafficChip.setOnClickListener(v -> onSortChipClick(false));
-
-        adapter = new Adapter();
-        list.setAdapter(adapter);
-        list.setItemsCanFocus(false);
-        list.setEmptyView(tvEmpty);
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            if (position >= 0 && position < data.size()) showAppDialog(data.get(position));
-        });
-
-        searchBox.setOnClickListener(v -> {
-            searchBox.requestFocus();
-            showIme();
-        });
-        searchBox.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEARCH
-                    || actionId == EditorInfo.IME_ACTION_DONE
-                    || actionId == EditorInfo.IME_ACTION_GO) {
-                hideIme();
-                if (!data.isEmpty()) {
-                    list.requestFocus();
-                    if (list.getSelectedItemPosition() < 0) list.setSelection(0);
-                } else {
-                    sortNameChip.requestFocus();
-                }
-                return true;
+        this.sortNameChip = (TextView) findViewById(R.id.sort_name);
+        this.sortTrafficChip = (TextView) findViewById(R.id.sort_traffic);
+        this.sortNameChip.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda0
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                AppUsageActivity.this.lambda$onCreate$0(view);
             }
-            return false;
         });
-        searchBox.addTextChangedListener(new TextWatcher() {
-            @Override
+        this.sortTrafficChip.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda7
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                AppUsageActivity.this.lambda$onCreate$1(view);
+            }
+        });
+        this.adapter = new Adapter();
+        this.list.setAdapter((ListAdapter) this.adapter);
+        this.list.setItemsCanFocus(false);
+        this.list.setEmptyView(this.tvEmpty);
+        this.list.setOnItemClickListener(new AdapterView.OnItemClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda8
+            @Override // android.widget.AdapterView.OnItemClickListener
+            public final void onItemClick(AdapterView adapterView, View view, int i, long j) {
+                AppUsageActivity.this.lambda$onCreate$2(adapterView, view, i, j);
+            }
+        });
+        this.searchBox.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda9
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                AppUsageActivity.this.lambda$onCreate$3(view);
+            }
+        });
+        this.searchBox.setOnEditorActionListener(new TextView.OnEditorActionListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda10
+            @Override // android.widget.TextView.OnEditorActionListener
+            public final boolean onEditorAction(TextView textView, int i, KeyEvent keyEvent) {
+                return AppUsageActivity.this.lambda$onCreate$4(textView, i, keyEvent);
+            }
+        });
+        this.searchBox.addTextChangedListener(new TextWatcher() { // from class: com.tv.overlay.AppUsageActivity.2
+            @Override // android.text.TextWatcher
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
             }
 
-            @Override
+            @Override // android.text.TextWatcher
             public void onTextChanged(CharSequence s, int start, int before, int count) {
             }
 
-            @Override
+            @Override // android.text.TextWatcher
             public void afterTextChanged(Editable s) {
                 String q = s == null ? "" : s.toString();
-                if (!q.equals(query)) {
-                    query = q;
-                    applyView();
+                if (!q.equals(AppUsageActivity.this.query)) {
+                    AppUsageActivity.this.query = q;
+                    AppUsageActivity.this.applyView();
                 }
             }
         });
-
-        btnRange.setOnClickListener(v -> {
-            if (Compat.isLegacyUsage()) {
-                // 4.x 没有 NetworkStatsManager，切范围也查不出东西
-                toastLegacy();
-                return;
+        this.btnRange.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda11
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                AppUsageActivity.this.lambda$onCreate$5(view);
             }
-            mode = (mode + 1) % 3;
-            updateRangeButton();
-            reload();
         });
         if (Compat.isLegacyUsage()) {
-            mode = MODE_BOOT;
-            btnRange.setEnabled(false);
-            btnRange.setAlpha(0.6f);
+            this.mode = 0;
+            this.btnRange.setEnabled(false);
+            this.btnRange.setAlpha(0.6f);
         }
-        btnBack.setOnClickListener(v -> finish());
-
+        btnBack.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda12
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                AppUsageActivity.this.lambda$onCreate$6(view);
+            }
+        });
         updateRangeButton();
         updateSortChips();
         reload();
-        // 进页先让列表拿焦点，避免搜索框一进页面就抢焦点把输入法弹出来
-        list.postDelayed(() -> {
-            if (!alive) return;
-            searchBox.setFocusable(true);
-            searchBox.setFocusableInTouchMode(true);
-            if (!searchBox.hasFocus()) {
-                list.requestFocus();
-                if (list.getSelectedItemPosition() < 0 && !data.isEmpty()) list.setSelection(0);
+        this.list.postDelayed(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda13
+            @Override // java.lang.Runnable
+            public final void run() {
+                AppUsageActivity.this.lambda$onCreate$7();
             }
         }, 500L);
-        // 内外网采样线程首次出数后补刷一次，不必等 10 秒周期
-        handler.postDelayed(() -> {
-            if (alive && mode == MODE_BOOT) reload();
+        this.handler.postDelayed(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda14
+            @Override // java.lang.Runnable
+            public final void run() {
+                AppUsageActivity.this.lambda$onCreate$8();
+            }
         }, 2800L);
-        handler.postDelayed(refreshTask, 10000L);
+        this.handler.postDelayed(this.refreshTask, 10000L);
     }
 
-    @Override
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$0(View v) {
+        onSortChipClick(true);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$1(View v) {
+        onSortChipClick(false);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$2(AdapterView parent, View view, int position, long id) {
+        if (position < 0 || position >= this.data.size()) {
+            return;
+        }
+        showAppDialog(this.data.get(position));
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$3(View v) {
+        this.searchBox.requestFocus();
+        showIme();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$onCreate$4(TextView v, int actionId, KeyEvent event) {
+        if (actionId != 3 && actionId != 6 && actionId != 2) {
+            return false;
+        }
+        hideIme();
+        if (!this.data.isEmpty()) {
+            this.list.requestFocus();
+            if (this.list.getSelectedItemPosition() < 0) {
+                this.list.setSelection(0);
+                return true;
+            }
+            return true;
+        }
+        this.sortNameChip.requestFocus();
+        return true;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$5(View v) {
+        if (Compat.isLegacyUsage()) {
+            toastLegacy();
+            return;
+        }
+        this.mode = (this.mode + 1) % 3;
+        updateRangeButton();
+        reload();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$6(View v) {
+        finish();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$7() {
+        if (this.alive) {
+            this.searchBox.setFocusable(true);
+            this.searchBox.setFocusableInTouchMode(true);
+            if (!this.searchBox.hasFocus()) {
+                this.list.requestFocus();
+                if (this.list.getSelectedItemPosition() >= 0 || this.data.isEmpty()) {
+                    return;
+                }
+                this.list.setSelection(0);
+            }
+        }
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$8() {
+        if (!this.alive || this.mode != 0) {
+            return;
+        }
+        reload();
+    }
+
+    @Override // android.app.Activity
     protected void onResume() {
         super.onResume();
-        uiResumed = true;
-        android.view.View decor = getWindow().getDecorView();
-        decor.post(() -> {
-            if (uiResumed && !isFinishing()) {
-                OverlayService.attachUiHost(getApplicationContext(), getWindowManager(), decor.getWindowToken());
+        this.uiResumed = true;
+        final View decor = getWindow().getDecorView();
+        decor.post(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda6
+            @Override // java.lang.Runnable
+            public final void run() {
+                AppUsageActivity.this.lambda$onResume$9(decor);
             }
         });
     }
 
-    @Override
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onResume$9(View decor) {
+        if (this.uiResumed && !isFinishing()) {
+            OverlayService.attachUiHost(getApplicationContext(), getWindowManager(), decor.getWindowToken());
+        }
+    }
+
+    @Override // android.app.Activity
     protected void onPause() {
-        uiResumed = false;
+        this.uiResumed = false;
         OverlayService.detachUiHost();
         super.onPause();
     }
 
-    @Override
+    @Override // android.app.Activity
     protected void onDestroy() {
-        alive = false;
+        this.alive = false;
         isActive = false;
-        if (!OverlayService.running) TrafficSplitTracker.stop();
-        handler.removeCallbacksAndMessages(null);
+        if (!OverlayService.running) {
+            TrafficSplitTracker.stop();
+        }
+        this.handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
     private void showIme() {
         try {
-            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showSoftInput(searchBox, InputMethodManager.SHOW_IMPLICIT);
-        } catch (Throwable ignored) {
+            InputMethodManager imm = (InputMethodManager) getSystemService("input_method");
+            if (imm != null) {
+                imm.showSoftInput(this.searchBox, 1);
+            }
+        } catch (Throwable th) {
         }
     }
 
     private void hideIme() {
         try {
-            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) imm.hideSoftInputFromWindow(searchBox.getWindowToken(), 0);
-        } catch (Throwable ignored) {
+            InputMethodManager imm = (InputMethodManager) getSystemService("input_method");
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(this.searchBox.getWindowToken(), 0);
+            }
+        } catch (Throwable th) {
         }
     }
 
@@ -295,221 +367,266 @@ public class AppUsageActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    // ------------------------------------------------------------ 顶栏状态
-
     private void updateRangeButton() {
-        switch (mode) {
-            case MODE_7D:
-                btnRange.setText(R.string.btn_range_7d);
+        switch (this.mode) {
+            case 1:
+                this.btnRange.setText(R.string.btn_range_7d);
                 break;
-            case MODE_30D:
-                btnRange.setText(R.string.btn_range_30d);
+            case 2:
+                this.btnRange.setText(R.string.btn_range_30d);
                 break;
-            case MODE_BOOT:
             default:
-                btnRange.setText(R.string.btn_range_boot);
+                this.btnRange.setText(R.string.btn_range_boot);
                 break;
         }
     }
 
-    private void onSortChipClick(boolean byName) {
-        if (byName) {
-            if (sort == SORT_NAME_ASC || sort == SORT_NAME_DESC) {
-                nameDesc = !nameDesc;
+    private void onSortChipClick(boolean z) {
+        if (!z) {
+            if (this.sort == 1 || this.sort == 0) {
+                this.trafficDesc = !this.trafficDesc;
             }
-            sort = nameDesc ? SORT_NAME_DESC : SORT_NAME_ASC;
+            this.sort = 1 ^ (this.trafficDesc ? 1 : 0);
         } else {
-            if (sort == SORT_TRAFFIC_ASC || sort == SORT_TRAFFIC_DESC) {
-                trafficDesc = !trafficDesc;
+            if (this.sort == 2 || this.sort == 3) {
+                this.nameDesc = true ^ this.nameDesc;
             }
-            sort = trafficDesc ? SORT_TRAFFIC_DESC : SORT_TRAFFIC_ASC;
+            this.sort = this.nameDesc ? 3 : 2;
         }
-        prefs.setUsageSort(sort);
+        this.prefs.setUsageSort(this.sort);
         updateSortChips();
-        applyView();
+        // 切换排序后回到新列表顶部，不沿用旧排序下的选中项，避免列表滚动定位到旧应用
+        this.selectedPkg = null;
+        applyView(false);
     }
 
     private void updateSortChips() {
-        if (sortNameChip != null) {
-            boolean active = sort == SORT_NAME_ASC || sort == SORT_NAME_DESC;
-            sortNameChip.setSelected(active);
-            sortNameChip.setText(nameDesc ? R.string.sort_name_desc : R.string.sort_name_asc);
-            sortNameChip.setTextColor(active ? 0xFFE9FFF8 : 0xFFC9D1DB);
+        if (this.sortNameChip != null) {
+            boolean active = this.sort == 2 || this.sort == 3;
+            this.sortNameChip.setSelected(active);
+            // 名称↑ 表示 A→Z，名称↓ 表示 Z→A
+            this.sortNameChip.setText(this.nameDesc ? R.string.sort_name_desc : R.string.sort_name_asc);
+            this.sortNameChip.setTextColor(active ? -1441800 : -3550757);
         }
-        if (sortTrafficChip != null) {
-            boolean active = sort == SORT_TRAFFIC_ASC || sort == SORT_TRAFFIC_DESC;
-            sortTrafficChip.setSelected(active);
-            sortTrafficChip.setText(trafficDesc ? R.string.sort_traffic_desc : R.string.sort_traffic_asc);
-            sortTrafficChip.setTextColor(active ? 0xFFE9FFF8 : 0xFFC9D1DB);
+        if (this.sortTrafficChip != null) {
+            boolean active2 = this.sort == 1 || this.sort == 0;
+            this.sortTrafficChip.setSelected(active2);
+            this.sortTrafficChip.setText(this.trafficDesc ? R.string.sort_traffic_desc : R.string.sort_traffic_asc);
+            this.sortTrafficChip.setTextColor(active2 ? -1441800 : -3550757);
         }
     }
 
     private long startTime() {
         long now = System.currentTimeMillis();
-        switch (mode) {
-            case MODE_7D:
-                return now - 7L * 24 * 3600 * 1000;
-            case MODE_30D:
-                return now - 30L * 24 * 3600 * 1000;
-            case MODE_BOOT:
+        switch (this.mode) {
+            case 1:
+                return now - 604800000;
+            case 2:
+                return now - 2592000000L;
             default:
                 return AppUsageRepository.bootTimeMillis();
         }
     }
 
-    // ------------------------------------------------------------ 数据加载
-
-    private void reload() {
-        if (loading) return;
-        loading = true;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void reload() {
         final long start = startTime();
         final long end = System.currentTimeMillis();
-        rangeStart = start;
-
-        new Thread(() -> {
-            final List<AppUsageRepository.AppUsage> result;
-            try {
-                result = AppUsageRepository.query(getApplicationContext(), start, end);
-            } catch (Throwable t) {
-                runOnUiThread(() -> {
-                    loading = false;
-                    tvSummaryHead.setText(getString(R.string.load_failed_fmt, t.getClass().getSimpleName()));
-                    tvSummaryHead.setTextColor(0xFFF3B84B);
-                    tvSummarySource.setVisibility(View.GONE);
-                    tvSummaryTotal.setText("--");
-                    tvSummaryRx.setText("--");
-                    tvSummaryTx.setText("--");
-                    tvSummarySplit.setText("--");
-                });
-                return;
+        final int seq = ++this.reloadSeq;
+        this.loading = true;
+        this.rangeStart = start;
+        new Thread(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda5
+            @Override // java.lang.Runnable
+            public final void run() {
+                AppUsageActivity.this.lambda$reload$12(start, end, seq);
             }
-            runOnUiThread(() -> {
-                loading = false;
-                if (!alive) return;
-                allData.clear();
-                allData.addAll(result);
-                applyView();
-            });
         }, "usage-query").start();
     }
 
-    /** 排序 + 搜索筛选 + 刷新列表，尽量按包名保持遥控器选中项 */
-    private void applyView() {
-        String keepPkg = selectedPkg;
-        int sel = list.getSelectedItemPosition();
-        if (sel >= 0 && sel < data.size()) {
-            keepPkg = data.get(sel).packageName;
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$reload$12(long start, long end, final int seq) {
+        try {
+            final List<AppUsageRepository.AppUsage> result = AppUsageRepository.query(getApplicationContext(), start, end);
+            runOnUiThread(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda3
+                @Override // java.lang.Runnable
+                public final void run() {
+                    AppUsageActivity.this.lambda$reload$11(result, seq);
+                }
+            });
+        } catch (Throwable t) {
+            runOnUiThread(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda2
+                @Override // java.lang.Runnable
+                public final void run() {
+                    AppUsageActivity.this.lambda$reload$10(t, seq);
+                }
+            });
         }
+    }
 
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$reload$10(Throwable t, int seq) {
+        if (seq != this.reloadSeq || !this.alive) {
+            return;
+        }
+        this.loading = false;
+        this.tvSummaryHead.setText(getString(R.string.load_failed_fmt, new Object[]{t.getClass().getSimpleName()}));
+        this.tvSummaryHead.setTextColor(-804789);
+        this.tvSummarySource.setVisibility(8);
+        this.tvSummaryTotal.setText("--");
+        this.tvSummaryRx.setText("--");
+        this.tvSummaryTx.setText("--");
+        this.tvSummarySplit.setText("--");
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$reload$11(List result, int seq) {
+        if (seq != this.reloadSeq || !this.alive) {
+            return;
+        }
+        this.loading = false;
+        this.allData.clear();
+        this.allData.addAll(result);
+        applyView();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void applyView() {
+        applyView(true);
+    }
+
+    private void applyView(boolean preserveSelection) {
+        String keepPkg = preserveSelection ? this.selectedPkg : null;
+        int sel = preserveSelection ? this.list.getSelectedItemPosition() : -1;
+        if (preserveSelection && sel >= 0 && sel < this.data.size()) {
+            keepPkg = this.data.get(sel).packageName;
+        }
         sortData();
         rebuildVisible();
-        adapter.notifyDataSetChanged();
-        String q = query.trim();
-        tvEmpty.setText(q.isEmpty() ? R.string.usage_empty : R.string.usage_empty_search);
+        this.adapter.notifyDataSetChanged();
+        String q = this.query.trim();
+        this.tvEmpty.setText(q.isEmpty() ? R.string.usage_empty : R.string.usage_empty_search);
         updateSummary();
-
         boolean restored = false;
-        if (keepPkg != null) {
-            selectedPkg = keepPkg;
-            for (int i = 0; i < data.size(); i++) {
-                if (keepPkg.equals(data.get(i).packageName)) {
-                    list.setSelection(i);
+        if (preserveSelection && keepPkg != null) {
+            this.selectedPkg = keepPkg;
+            for (int i = 0; i < this.data.size(); i++) {
+                if (keepPkg.equals(this.data.get(i).packageName)) {
+                    this.list.setSelection(i);
                     restored = true;
                     break;
                 }
             }
+        } else if (!preserveSelection) {
+            this.selectedPkg = null;
         }
-        if (!restored && !data.isEmpty()) list.setSelection(0);
-
-        if (firstLoad && !data.isEmpty()) {
-            firstLoad = false;
-            list.post(() -> {
-                if (!alive) return;
-                if (searchBox.hasFocus()) return;
-                list.requestFocus();
-                list.setSelection(0);
+        if (!restored && !this.data.isEmpty()) {
+            this.list.setSelection(0);
+        }
+        if (this.firstLoad && !this.data.isEmpty()) {
+            this.firstLoad = false;
+            this.list.post(new Runnable() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda4
+                @Override // java.lang.Runnable
+                public final void run() {
+                    AppUsageActivity.this.lambda$applyView$13();
+                }
             });
         }
     }
 
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$applyView$13() {
+        if (this.alive && !this.searchBox.hasFocus()) {
+            this.list.requestFocus();
+            this.list.setSelection(0);
+        }
+    }
+
     private void rebuildVisible() {
-        data.clear();
-        String q = query.trim().toLowerCase(Locale.getDefault());
+        this.data.clear();
+        String q = this.query.trim().toLowerCase(Locale.getDefault());
         if (q.isEmpty()) {
-            data.addAll(allData);
+            this.data.addAll(this.allData);
             return;
         }
-        for (AppUsageRepository.AppUsage u : allData) {
-            if (matches(u, q)) data.add(u);
+        for (AppUsageRepository.AppUsage u : this.allData) {
+            if (matches(u, q)) {
+                this.data.add(u);
+            }
         }
     }
 
     private boolean matches(AppUsageRepository.AppUsage u, String lowerQuery) {
         String label = nameOf(u).toLowerCase(Locale.getDefault());
-        if (label.contains(lowerQuery)) return true;
-        return u.packageName != null
-                && u.packageName.toLowerCase(Locale.getDefault()).contains(lowerQuery);
+        if (label.contains(lowerQuery)) {
+            return true;
+        }
+        return u.packageName != null && u.packageName.toLowerCase(Locale.getDefault()).contains(lowerQuery);
     }
 
     private void sortData() {
-        Collections.sort(allData, new Comparator<AppUsageRepository.AppUsage>() {
-            @Override
+        Collections.sort(this.allData, new Comparator<AppUsageRepository.AppUsage>() { // from class: com.tv.overlay.AppUsageActivity.3
+            @Override // java.util.Comparator
             public int compare(AppUsageRepository.AppUsage a, AppUsageRepository.AppUsage b) {
-                // 本期没有流量的应用统一沉底，避免把排行稀释
+                int mode = AppUsageActivity.this.sort;
+                // 名称排序必须覆盖全部应用（含当前区间无流量的应用），不能把它们固定按 A→Z 放在尾部
+                if (mode == 2 || mode == 3) {
+                    int nc = AppUsageActivity.this.collator.compare(AppUsageActivity.this.nameOf(a), AppUsageActivity.this.nameOf(b));
+                    if (mode == 3) {
+                        nc = -nc;
+                    }
+                    return nc != 0 ? nc : Compat.cmp(b.total(), a.total());
+                }
                 boolean at = a.hasTraffic();
                 boolean bt = b.hasTraffic();
-                if (at != bt) return at ? -1 : 1;
-                if (!at) return collator.compare(nameOf(a), nameOf(b));
-
-                switch (sort) {
-                    case SORT_TRAFFIC_ASC: {
+                if (at != bt) {
+                    return at ? -1 : 1;
+                }
+                if (!at) {
+                    return AppUsageActivity.this.collator.compare(AppUsageActivity.this.nameOf(a), AppUsageActivity.this.nameOf(b));
+                }
+                switch (mode) {
+                    case 1:
                         int c = Compat.cmp(a.total(), b.total());
-                        return c != 0 ? c : nameOf(a).compareToIgnoreCase(nameOf(b));
-                    }
-                    case SORT_NAME_ASC: {
-                        int c = collator.compare(nameOf(a), nameOf(b));
-                        return c != 0 ? c : Compat.cmp(b.total(), a.total());
-                    }
-                    case SORT_NAME_DESC: {
-                        int c = collator.compare(nameOf(b), nameOf(a));
-                        return c != 0 ? c : Compat.cmp(b.total(), a.total());
-                    }
-                    case SORT_TRAFFIC_DESC:
-                    default: {
-                        int c = Compat.cmp(b.total(), a.total());
-                        return c != 0 ? c : collator.compare(nameOf(a), nameOf(b));
-                    }
+                        return c != 0 ? c : AppUsageActivity.this.nameOf(a).compareToIgnoreCase(AppUsageActivity.this.nameOf(b));
+                    default:
+                        int c4 = Compat.cmp(b.total(), a.total());
+                        return c4 != 0 ? c4 : AppUsageActivity.this.collator.compare(AppUsageActivity.this.nameOf(a), AppUsageActivity.this.nameOf(b));
                 }
             }
         });
     }
 
-    private String nameOf(AppUsageRepository.AppUsage u) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public String nameOf(AppUsageRepository.AppUsage u) {
         String s = u.label == null ? u.packageName : u.label;
         return s == null ? "" : s;
     }
 
     private void updateSummary() {
-        // 共享 uid 的多个包会各占一行，流量相同，求和时必须按 uid 去重
-        java.util.Set<Integer> counted = new java.util.HashSet<>();
-        long rx = 0, tx = 0, lan = 0, wan = 0;
+        int sourceRes;
+        String splitPart;
+        Set<Integer> counted = new HashSet<>();
+        long rx = 0;
+        long tx = 0;
+        long lan = 0;
+        long wan = 0;
         boolean anySplit = false;
         int withTraffic = 0;
-        for (AppUsageRepository.AppUsage u : data) {
-            if (!u.hasTraffic()) continue;
-            withTraffic++;
-            if (!counted.add(u.uid)) continue;
-            rx += u.rx;
-            tx += u.tx;
-            if (mode == MODE_BOOT && u.split != null) {
-                lan += u.split.lanTotal();
-                wan += u.split.wanTotal();
-                anySplit = true;
+        for (AppUsageRepository.AppUsage u : this.data) {
+            if (u.hasTraffic()) {
+                withTraffic++;
+                if (counted.add(Integer.valueOf(u.uid))) {
+                    rx += u.rx;
+                    tx += u.tx;
+                    if (this.mode == 0 && u.split != null) {
+                        lan += u.split.lanTotal();
+                        wan += u.split.wanTotal();
+                        anySplit = true;
+                    }
+                }
             }
         }
-        String from = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-                .format(new Date(rangeStart));
-        int sourceRes;
+        Object from = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new Date(this.rangeStart));
         if (AppUsageRepository.lastFromSystemStats) {
             sourceRes = R.string.source_system;
         } else if (Compat.isLegacyUsage()) {
@@ -518,192 +635,176 @@ public class AppUsageActivity extends Activity {
             sourceRes = R.string.source_fallback;
         }
         String source = getString(sourceRes);
-        String q = query.trim();
-        String head;
-        if (q.isEmpty()) {
-            head = getString(R.string.summary_head_fmt, from, data.size(), withTraffic);
-        } else {
-            head = getString(R.string.summary_head_filter_fmt, q, data.size(), withTraffic);
-        }
+        String q = this.query.trim();
+        String head = q.isEmpty() ? getString(R.string.summary_head_fmt, new Object[]{from, Integer.valueOf(this.data.size()), Integer.valueOf(withTraffic)}) : getString(R.string.summary_head_filter_fmt, new Object[]{q, Integer.valueOf(this.data.size()), Integer.valueOf(withTraffic)});
         boolean granted = ShizukuController.isGranted(this);
-        String splitPart;
-        if (mode != MODE_BOOT) {
+        if (this.mode != 0) {
             splitPart = getString(R.string.summary_split_boot_only);
         } else if (!granted) {
             splitPart = getString(R.string.summary_split_need_shizuku);
-        } else if (!anySplit) {
-            splitPart = getString(R.string.summary_split_pending);
         } else {
-            splitPart = getString(R.string.summary_split_fmt, Fmt.volume(lan), Fmt.volume(wan));
+            splitPart = !anySplit ? getString(R.string.summary_split_pending) : getString(R.string.summary_split_fmt, new Object[]{Fmt.volume(lan), Fmt.volume(wan)});
         }
         boolean sourceOk = AppUsageRepository.lastFromSystemStats;
-        // 兜底数据明显不全，用琥珀色提示，避免误以为应用真的没跑流量
-        tvSummaryHead.setText(head);
-        tvSummaryHead.setTextColor(sourceOk ? 0xFFB8C0CC : 0xFFF3B84B);
-        tvSummarySource.setVisibility(View.VISIBLE);
-        tvSummarySource.setText(source);
-        tvSummarySource.setTextColor(sourceOk ? 0xFF8CEFD4 : 0xFFF3B84B);
-        tvSummarySource.setBackgroundResource(sourceOk ? R.drawable.bg_usage_tag : R.drawable.bg_usage_tag_warn);
-        tvSummaryTotal.setText(Fmt.volume(rx + tx));
-        tvSummaryRx.setText(Fmt.volume(rx));
-        tvSummaryTx.setText(Fmt.volume(tx));
-        tvSummarySplit.setText(splitPart);
-        boolean splitReady = mode == MODE_BOOT && granted && anySplit;
-        tvSummarySplit.setTextColor(splitReady ? 0xFFC9D1DB : 0xFF8D96A3);
+        this.tvSummaryHead.setText(head);
+        this.tvSummaryHead.setTextColor(sourceOk ? -4669236 : -804789);
+        this.tvSummarySource.setVisibility(0);
+        this.tvSummarySource.setText(source);
+        this.tvSummarySource.setTextColor(sourceOk ? -7540780 : -804789);
+        this.tvSummarySource.setBackgroundResource(sourceOk ? R.drawable.bg_usage_tag : R.drawable.bg_usage_tag_warn);
+        this.tvSummaryTotal.setText(Fmt.volume(rx + tx));
+        this.tvSummaryRx.setText(Fmt.volume(rx));
+        this.tvSummaryTx.setText(Fmt.volume(tx));
+        this.tvSummarySplit.setText(splitPart);
+        boolean splitReady = this.mode == 0 && granted && anySplit;
+        this.tvSummarySplit.setTextColor(splitReady ? -3550757 : -7498077);
     }
 
     private void toastLegacy() {
-        Toast.makeText(this, R.string.toast_usage_legacy, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, R.string.toast_usage_legacy, 0).show();
     }
-
-    // ------------------------------------------------------------ 应用详情
 
     private SpannableStringBuilder arrowLine(long rx, long tx) {
         String down = "↓ " + Fmt.volume(rx);
         String up = "↑ " + Fmt.volume(tx);
-        String line = down + "　" + up;
+        String line = down + "\u3000" + up;
         SpannableStringBuilder rich = new SpannableStringBuilder(line);
-        rich.setSpan(new ForegroundColorSpan(0xFF8AD4FF), 0, down.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        rich.setSpan(new ForegroundColorSpan(0xFFFFA47C), down.length() + 1, line.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        rich.setSpan(new ForegroundColorSpan(-7678721), 0, down.length(), 33);
+        rich.setSpan(new ForegroundColorSpan(-23428), down.length() + 1, line.length(), 33);
         return rich;
     }
 
-    private void showAppDialog(final AppUsageRepository.AppUsage u) {
-        selectedPkg = u.packageName;
-
+    private void showAppDialog(AppUsageRepository.AppUsage u) {
+        String hint;
+        this.selectedPkg = u.packageName;
         final Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.requestWindowFeature(1);
         dialog.setContentView(R.layout.dialog_app_usage);
         dialog.setCanceledOnTouchOutside(true);
-
-        ImageView icon = dialog.findViewById(R.id.dlg_icon);
+        ImageView icon = (ImageView) dialog.findViewById(R.id.dlg_icon);
         if (u.icon != null) {
             icon.setImageDrawable(u.icon);
         } else {
             icon.setImageResource(android.R.drawable.sym_def_app_icon);
         }
-
-        TextView name = dialog.findViewById(R.id.dlg_name);
+        TextView name = (TextView) dialog.findViewById(R.id.dlg_name);
         name.setText(nameOf(u));
-
-        TextView pkg = dialog.findViewById(R.id.dlg_pkg);
+        TextView pkg = (TextView) dialog.findViewById(R.id.dlg_pkg);
         String pkgText = u.packageName;
-        if (u.shared) pkgText = pkgText + " · " + getString(R.string.dialog_uid_shared);
+        if (u.shared) {
+            pkgText = pkgText + " · " + getString(R.string.dialog_uid_shared);
+        }
         pkg.setText(pkgText);
-
-        TextView type = dialog.findViewById(R.id.dlg_type);
+        TextView type = (TextView) dialog.findViewById(R.id.dlg_type);
         if (u.system) {
             type.setText(R.string.type_system);
             type.setBackgroundResource(R.drawable.bg_usage_tag_neutral);
-            type.setTextColor(0xFFB8C0CC);
+            type.setTextColor(-4669236);
         } else {
             type.setText(R.string.type_user);
             type.setBackgroundResource(R.drawable.bg_usage_tag);
-            type.setTextColor(0xFF8CEFD4);
+            type.setTextColor(-7540780);
         }
-
         ((TextView) dialog.findViewById(R.id.dlg_total)).setText(Fmt.volume(u.total()));
         ((TextView) dialog.findViewById(R.id.dlg_rx)).setText(Fmt.volume(u.rx));
         ((TextView) dialog.findViewById(R.id.dlg_tx)).setText(Fmt.volume(u.tx));
-
-        LinearLayout splitBoxes = dialog.findViewById(R.id.dlg_split_boxes);
-        TextView splitStatus = dialog.findViewById(R.id.dlg_split_status);
-        boolean showSplit = mode == MODE_BOOT && u.split != null;
-        if (showSplit) {
-            splitBoxes.setVisibility(View.VISIBLE);
-            splitStatus.setVisibility(View.GONE);
-            ((TextView) dialog.findViewById(R.id.dlg_lan_total))
-                    .setText(Fmt.volume(u.split.lanTotal()));
-            ((TextView) dialog.findViewById(R.id.dlg_wan_total))
-                    .setText(Fmt.volume(u.split.wanTotal()));
-            ((TextView) dialog.findViewById(R.id.dlg_lan_detail))
-                    .setText(arrowLine(u.split.lanRx, u.split.lanTx));
-            ((TextView) dialog.findViewById(R.id.dlg_wan_detail))
-                    .setText(arrowLine(u.split.wanRx, u.split.wanTx));
-        } else {
-            splitBoxes.setVisibility(View.GONE);
-            splitStatus.setVisibility(View.VISIBLE);
-            String hint;
-            if (mode != MODE_BOOT) {
+        LinearLayout splitBoxes = (LinearLayout) dialog.findViewById(R.id.dlg_split_boxes);
+        TextView splitStatus = (TextView) dialog.findViewById(R.id.dlg_split_status);
+        boolean showSplit = this.mode == 0 && u.split != null;
+        if (!showSplit) {
+            splitBoxes.setVisibility(8);
+            splitStatus.setVisibility(0);
+            if (this.mode != 0) {
                 hint = getString(R.string.dialog_split_boot_only);
-            } else if (!ShizukuController.isGranted(this)) {
-                hint = getString(R.string.dialog_split_need_shizuku);
             } else {
-                hint = getString(R.string.dialog_split_pending);
+                hint = !ShizukuController.isGranted(this) ? getString(R.string.dialog_split_need_shizuku) : getString(R.string.dialog_split_pending);
             }
             splitStatus.setText(hint);
+        } else {
+            splitBoxes.setVisibility(0);
+            splitStatus.setVisibility(8);
+            ((TextView) dialog.findViewById(R.id.dlg_lan_total)).setText(Fmt.volume(u.split.lanTotal()));
+            ((TextView) dialog.findViewById(R.id.dlg_wan_total)).setText(Fmt.volume(u.split.wanTotal()));
+            ((TextView) dialog.findViewById(R.id.dlg_lan_detail)).setText(arrowLine(u.split.lanRx, u.split.lanTx));
+            ((TextView) dialog.findViewById(R.id.dlg_wan_detail)).setText(arrowLine(u.split.wanRx, u.split.wanTx));
         }
-
-        dialog.findViewById(R.id.dlg_no_traffic)
-                .setVisibility(u.hasTraffic() ? View.GONE : View.VISIBLE);
-
-        final Button close = dialog.findViewById(R.id.dlg_close);
-        close.setOnClickListener(v -> dialog.dismiss());
-
-        // 关掉弹窗后把焦点还给列表，否则遥控器会失去落点
-        dialog.setOnDismissListener(d -> {
-            if (list != null) list.requestFocus();
+        dialog.findViewById(R.id.dlg_no_traffic).setVisibility(u.hasTraffic() ? 8 : 0);
+        Button close = (Button) dialog.findViewById(R.id.dlg_close);
+        close.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda15
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                dialog.dismiss();
+            }
         });
-
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() { // from class: com.tv.overlay.AppUsageActivity$$ExternalSyntheticLambda1
+            @Override // android.content.DialogInterface.OnDismissListener
+            public final void onDismiss(DialogInterface dialogInterface) {
+                AppUsageActivity.this.lambda$showAppDialog$15(dialogInterface);
+            }
+        });
         Window w = dialog.getWindow();
         if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setBackgroundDrawable(new ColorDrawable(0));
+            w.addFlags(2);
             w.setDimAmount(0.66f);
         }
         dialog.show();
         if (w != null) {
             float density = getResources().getDisplayMetrics().density;
             int screenW = getResources().getDisplayMetrics().widthPixels;
-            int width = Math.min(screenW - (int) (40 * density), (int) (560 * density));
-            if (width < (int) (280 * density)) width = screenW - (int) (24 * density);
-            w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-            w.setGravity(Gravity.CENTER);
+            int width = Math.min(screenW - ((int) (40.0f * density)), (int) (560.0f * density));
+            if (width < ((int) (280.0f * density))) {
+                width = screenW - ((int) (24.0f * density));
+            }
+            w.setLayout(width, -2);
+            w.setGravity(17);
         }
         try {
             Fonts.apply(this, dialog.getWindow().getDecorView());
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
         close.requestFocus();
     }
 
-    // ------------------------------------------------------------ adapter
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$showAppDialog$15(DialogInterface d) {
+        if (this.list != null) {
+            this.list.requestFocus();
+        }
+    }
 
     private class Adapter extends BaseAdapter {
+        private Adapter() {
+        }
 
-        @Override
+        @Override // android.widget.Adapter
         public int getCount() {
-            return data.size();
+            return AppUsageActivity.this.data.size();
         }
 
-        @Override
+        @Override // android.widget.Adapter
         public Object getItem(int position) {
-            return data.get(position);
+            return AppUsageActivity.this.data.get(position);
         }
 
-        @Override
+        @Override // android.widget.Adapter
         public long getItemId(int position) {
             return position;
         }
 
-        @Override
+        @Override // android.widget.Adapter
         public View getView(int position, View convertView, ViewGroup parent) {
             View v = convertView;
             if (v == null) {
-                v = LayoutInflater.from(AppUsageActivity.this)
-                        .inflate(R.layout.item_app, parent, false);
+                v = LayoutInflater.from(AppUsageActivity.this).inflate(R.layout.item_app, parent, false);
             }
-            AppUsageRepository.AppUsage u = data.get(position);
-
-            ImageView icon = v.findViewById(R.id.iv_icon);
-            TextView name = v.findViewById(R.id.tv_name);
-            TextView pkg = v.findViewById(R.id.tv_pkg);
-            TextView total = v.findViewById(R.id.tv_total);
-            TextView detail = v.findViewById(R.id.tv_detail);
-            TextView split = v.findViewById(R.id.tv_split);
-
+            AppUsageRepository.AppUsage u = (AppUsageRepository.AppUsage) AppUsageActivity.this.data.get(position);
+            ImageView icon = (ImageView) v.findViewById(R.id.iv_icon);
+            TextView name = (TextView) v.findViewById(R.id.tv_name);
+            TextView pkg = (TextView) v.findViewById(R.id.tv_pkg);
+            TextView total = (TextView) v.findViewById(R.id.tv_total);
+            TextView detail = (TextView) v.findViewById(R.id.tv_detail);
+            TextView split = (TextView) v.findViewById(R.id.tv_split);
             if (u.icon != null) {
                 icon.setImageDrawable(u.icon);
             } else {
@@ -714,47 +815,41 @@ public class AppUsageActivity extends Activity {
             total.setTypeface(Fonts.bold(AppUsageActivity.this));
             detail.setTypeface(Fonts.regular(AppUsageActivity.this));
             split.setTypeface(Fonts.regular(AppUsageActivity.this));
-
-            name.setText(nameOf(u));
+            name.setText(AppUsageActivity.this.nameOf(u));
             String pkgText = u.packageName;
-            if (u.shared) pkgText = pkgText + getString(R.string.item_shared_suffix);
+            if (u.shared) {
+                pkgText = pkgText + AppUsageActivity.this.getString(R.string.item_shared_suffix);
+            }
             pkg.setText(pkgText);
-
-            // 流量总和放主位，上下行细分放次位；本期没流量的应用降低层级但仍保持可读
             boolean has = u.hasTraffic();
-            name.setTextColor(has ? 0xFFF4F1EA : 0xFF8F9BA8);
-            pkg.setTextColor(has ? 0xFF8D96A3 : 0xFF788491);
-            total.setTextColor(has ? 0xFFF4F1EA : 0xFF8793A0);
-            detail.setTextColor(has ? 0xFFAAB4C2 : 0xFF8793A0);
+            name.setTextColor(has ? -724502 : -7365720);
+            pkg.setTextColor(has ? -7498077 : -8878959);
+            total.setTextColor(has ? -724502 : -7892064);
+            detail.setTextColor(has ? -5589822 : -7892064);
             total.setText(has ? Fmt.volume(u.total()) : "0 B");
             if (has) {
                 String down = "↓ " + Fmt.volume(u.rx);
                 String up = "↑ " + Fmt.volume(u.tx);
-                String line = down + "　" + up;
+                String line = down + "\u3000" + up;
                 SpannableStringBuilder rich = new SpannableStringBuilder(line);
-                rich.setSpan(new ForegroundColorSpan(0xFF8AD4FF), 0, down.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                rich.setSpan(new ForegroundColorSpan(0xFFFFA47C), down.length() + 1, line.length(),
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                rich.setSpan(new ForegroundColorSpan(-7678721), 0, down.length(), 33);
+                rich.setSpan(new ForegroundColorSpan(-23428), down.length() + 1, line.length(), 33);
                 detail.setText(rich);
             } else {
                 detail.setText(R.string.item_no_traffic);
             }
-
-            if (mode == MODE_BOOT) {
-                split.setVisibility(View.VISIBLE);
+            if (AppUsageActivity.this.mode == 0) {
+                split.setVisibility(0);
                 if (has && u.split != null) {
-                    split.setText(getString(R.string.item_split_fmt,
-                            Fmt.volume(u.split.lanTotal()), Fmt.volume(u.split.wanTotal())));
-                    split.setTextColor(0xFFAFC3D6);
+                    split.setText(AppUsageActivity.this.getString(R.string.item_split_fmt, new Object[]{Fmt.volume(u.split.lanTotal()), Fmt.volume(u.split.wanTotal())}));
+                    split.setTextColor(-5258282);
                 } else {
                     split.setText(R.string.item_split_empty);
-                    split.setTextColor(has ? 0xFF8C99A7 : 0xFF8793A0);
+                    split.setTextColor(has ? -7562841 : -7892064);
                 }
             } else {
-                split.setVisibility(View.GONE);
+                split.setVisibility(8);
             }
-
             return v;
         }
     }

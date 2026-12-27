@@ -2,23 +2,29 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape android:shape="rectangle">
-            <solid android:color="#FF1E2228" />
-            <stroke android:width="2dp" android:color="#FFFF7A45" />
-            <corners android:radius="6dp" />
+            <solid android:color="#ff1e2228"/>
+            <stroke
+                android:width="2dp"
+                android:color="#ffff7a45"/>
+            <corners android:radius="6dp"/>
         </shape>
     </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="#FF20242A" />
-            <stroke android:width="1dp" android:color="#FF6E4130" />
-            <corners android:radius="6dp" />
+            <solid android:color="#ff20242a"/>
+            <stroke
+                android:width="1dp"
+                android:color="#ff6e4130"/>
+            <corners android:radius="6dp"/>
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#FF111418" />
-            <stroke android:width="1dp" android:color="#FF22272F" />
-            <corners android:radius="6dp" />
+            <solid android:color="#ff111418"/>
+            <stroke
+                android:width="1dp"
+                android:color="#ff22272f"/>
+            <corners android:radius="6dp"/>
         </shape>
     </item>
 </selector>

@@ -8,62 +8,56 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.IBinder;
 
-/**
- * 同步适配器的占位账号认证器：只是让 AccountManager 能创建本地账号，不涉及任何登录或网络验证。
- */
+/* JADX INFO: loaded from: classes.dex */
 public class OverlayAccountService extends Service {
-
     private AbstractAccountAuthenticator authenticator;
 
-    @Override
+    @Override // android.app.Service
     public void onCreate() {
         super.onCreate();
-        authenticator = new AbstractAccountAuthenticator(this) {
-            @Override
+        this.authenticator = new AbstractAccountAuthenticator(this) { // from class: com.tv.overlay.OverlayAccountService.1
+            @Override // android.accounts.AbstractAccountAuthenticator
             public Bundle editProperties(AccountAuthenticatorResponse response, String accountType) {
                 return null;
             }
 
-            @Override
-            public Bundle addAccount(AccountAuthenticatorResponse response, String accountType,
-                                     String authTokenType, String[] requiredFeatures, Bundle options) {
+            @Override // android.accounts.AbstractAccountAuthenticator
+            public Bundle addAccount(AccountAuthenticatorResponse response, String accountType, String authTokenType, String[] requiredFeatures, Bundle options) {
                 return null;
             }
 
-            @Override
-            public Bundle confirmCredentials(AccountAuthenticatorResponse response, Account account,
-                                             Bundle options) {
+            @Override // android.accounts.AbstractAccountAuthenticator
+            public Bundle confirmCredentials(AccountAuthenticatorResponse response, Account account, Bundle options) {
                 return null;
             }
 
-            @Override
-            public Bundle getAuthToken(AccountAuthenticatorResponse response, Account account,
-                                       String authTokenType, Bundle options) {
+            @Override // android.accounts.AbstractAccountAuthenticator
+            public Bundle getAuthToken(AccountAuthenticatorResponse response, Account account, String authTokenType, Bundle options) {
                 return null;
             }
 
-            @Override
+            @Override // android.accounts.AbstractAccountAuthenticator
             public String getAuthTokenLabel(String authTokenType) {
                 return null;
             }
 
-            @Override
-            public Bundle updateCredentials(AccountAuthenticatorResponse response, Account account,
-                                            String authTokenType, Bundle options) {
+            @Override // android.accounts.AbstractAccountAuthenticator
+            public Bundle updateCredentials(AccountAuthenticatorResponse response, Account account, String authTokenType, Bundle options) {
                 return null;
             }
 
-            @Override
-            public Bundle hasFeatures(AccountAuthenticatorResponse response, Account account,
-                                      String[] features) {
+            @Override // android.accounts.AbstractAccountAuthenticator
+            public Bundle hasFeatures(AccountAuthenticatorResponse response, Account account, String[] features) {
                 return null;
             }
         };
     }
 
-    @Override
+    @Override // android.app.Service
     public IBinder onBind(Intent intent) {
-        if (authenticator == null) onCreate();
-        return authenticator.getIBinder();
+        if (this.authenticator == null) {
+            onCreate();
+        }
+        return this.authenticator.getIBinder();
     }
 }

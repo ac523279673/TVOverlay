@@ -6,17 +6,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
-/**
- * 统一字体：MiSans（小米开源字体）。
- * 字体文件已做子集化处理，只保留中文常用字 + 拉丁字符 + 常用符号，减小 APK 体积。
- */
+/* JADX INFO: loaded from: classes.dex */
 public final class Fonts {
-
-    private static final String ASSET_REGULAR = "fonts/MiSans-Regular.ttf";
     private static final String ASSET_BOLD = "fonts/MiSans-DemiBold.ttf";
-
-    private static Typeface sRegular;
+    private static final String ASSET_REGULAR = "fonts/MiSans-Regular.ttf";
     private static Typeface sBold;
+    private static Typeface sRegular;
 
     private Fonts() {
     }
@@ -25,7 +20,7 @@ public final class Fonts {
         if (sRegular == null) {
             try {
                 sRegular = Typeface.createFromAsset(ctx.getAssets(), ASSET_REGULAR);
-            } catch (Throwable t) {
+            } catch (Throwable th) {
                 sRegular = Typeface.SANS_SERIF;
             }
         }
@@ -36,23 +31,23 @@ public final class Fonts {
         if (sBold == null) {
             try {
                 sBold = Typeface.createFromAsset(ctx.getAssets(), ASSET_BOLD);
-            } catch (Throwable t) {
-                sBold = Typeface.create(regular(ctx), Typeface.BOLD);
+            } catch (Throwable th) {
+                sBold = Typeface.create(regular(ctx), 1);
             }
         }
         return sBold;
     }
 
-    /** 递归把字体应用到整棵视图树，粗体节点用 DemiBold 字重 */
     public static void apply(Context ctx, View root) {
-        if (root == null) return;
+        if (root == null) {
+            return;
+        }
         if (root instanceof TextView) {
             TextView tv = (TextView) root;
             Typeface tf = tv.getTypeface();
             boolean isBold = tf != null && tf.isBold();
             if ("mono".equals(tv.getTag())) {
-                tv.setTypeface(Typeface.create(Typeface.MONOSPACE,
-                        isBold ? Typeface.BOLD : Typeface.NORMAL));
+                tv.setTypeface(Typeface.create(Typeface.MONOSPACE, isBold ? 1 : 0));
             } else {
                 tv.setTypeface(isBold ? bold(ctx) : regular(ctx));
             }

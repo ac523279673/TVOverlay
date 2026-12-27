@@ -43,18 +43,19 @@ Version 2.0 uses the name 电视悬浮窗 (TV Overlay). The earlier name was "TV
 ### Display info window
 
 - It has its own window, separate from the speed window. You can drag it independently or move it with the direction keypad; it starts in the bottom-right corner.
-- It shows three lines: source, picture mode, resolution and frame rate on line 1; total, video and audio bitrate on line 2; decoder, bit depth and pixel format on line 3.
+- It shows three lines: source, picture mode, resolution and frame rate on line 1; total, video and audio bitrate/frame on line 2; decoder, bit depth and pixel format on line 3.
 - Each item has its own switch. "Values only" removes the labels from the bitrate and codec lines, and "Hide empty fields" hides fields that currently have no data.
 - Pausing playback leaves the last display info on screen.
+- Estimated total bitrate is off by default and only applies on the Shizuku path when exact track bitrates are unavailable.
 - Reading modes:
 
 | Mode | Requirements | What it shows |
 |---|---|---|
 | Display output | None | Current display output mode, resolution and refresh rate |
-| Shizuku system read | Android 7.0+ and Shizuku permission | Actual picture mode, resolution, frame rate and codec info; bitrate only when the player or codec reports it, otherwise `--` |
+| Shizuku system read | Android 7.0+ and Shizuku permission | Actual picture mode, resolution, frame rate and codec info; video and audio track bitrates when app logs expose them; otherwise -- by default, or an ≈ ~12 s app-traffic estimate when Estimated total bitrate is on (not a track bitrate) |
 | Root direct read | Root permission | Reads the same fields as Shizuku, plus real video and audio track bitrates from the current player; total bitrate is the sum of both tracks. For local files, bitrate is file size × 8 ÷ duration |
 
-Android's public APIs expose only the current display output's mode, resolution and refresh rate. Actual picture mode, frame rate and decoder info come from SurfaceFlinger and `media.metrics`, which a normal app cannot read. On Android 7.0+, Shizuku runs those system reads with shell privileges. Shell access still cannot see track bitrates inside the player process, so bitrate shows `--` when the player does not report it. Root can read the player process's media objects directly (for example, Media3/ExoPlayer's `Format`) to get the current video and audio track bitrates; for local files, bitrate is file size × 8 ÷ duration. Neither method operates the UI or reads screen text. When data is unavailable, the app does not use device or app network speed to estimate bitrate.
+Android's public APIs expose only the current display output's mode, resolution and refresh rate. Actual picture mode, frame rate and decoder info come from SurfaceFlinger and `media.metrics`, which a normal app cannot read. On Android 7.0+, Shizuku runs those system reads with shell privileges. The Shizuku path also tries to read track bitrates from the current app's MediaCodec logs. If a player does not log them, bitrate shows -- by default. You can turn on Estimated total bitrate in Style & info to estimate throughput from the app's last ~12 s of received traffic; the value is marked ≈ and includes buffering and protocol overhead, so it is not a track bitrate. Root can read the player process's media objects directly (for example, Media3/ExoPlayer's `Format`) to get the current video and audio track bitrates; for local files, bitrate is file size × 8 ÷ duration. Neither method operates the UI or reads screen text. When data is unavailable, fields stay hidden or show --. The Shizuku path shows an ≈ estimate from the app's last ~12 s of received traffic only if you turn on Estimated total bitrate.
 
 ### App usage ranking
 
@@ -83,12 +84,12 @@ Android's public APIs expose only the current display output's mode, resolution 
 
 ## Install and upgrade
 
-Download `TVOverlay-2.0.1.apk` from the Releases page and copy it to the TV or box, or use adb:
+Download `TVOverlay-2.0.2.apk` from the Releases page and copy it to the TV or box, or use adb:
 
 ```bash
 adb connect <TV-IP>:5555
 # 2.0 uses the new package name com.tv.overlay and does not replace the old com.tvtraffic.overlay app; install it as a new app:
-adb install -r TVOverlay-2.0.1.apk
+adb install -r TVOverlay-2.0.2.apk
 ```
 
 > The APK in Releases is signed with the Android debug certificate and is intended for direct installation. If you plan to distribute it to others or publish it on an app store, sign it with your own keystore.
@@ -165,9 +166,10 @@ Android below 6.0 has no usage access and no traffic statistics across reboots. 
 - On a few TVs, Ethernet traffic is missing from NetworkStats, so app usage ranking can lack entries while live speed still works.
 - Apps sharing one UID cannot be separated; each shows the same numbers and is marked "Shared UID".
 - The local/internet split is an estimate based on active connection counts. Traffic from short-lived connections, connectionless UDP, or periods when both the overlay service and the ranking page are stopped may be misattributed or missed. Without Shizuku, only total traffic is shown.
-- After a reboot, Shizuku must be started again. Bitrate shows `--` when the player does not report it.
+- After a reboot, Shizuku must be started again. Bitrate shows -- when the player does not report it; with Estimated total bitrate on, the Shizuku path shows an ≈ traffic estimate instead.
 - Without Shizuku or root, display info only shows the current display output, not real video bitrate or codec details.
 - 2.0 has been tested on a Xiaomi TV (MiTV-AZFU0, Android 14, 1920×1080@320dpi) and a Samsung SM-F731U (Android 15, 1280×720 override and 1920×1080 landscape). At 1280×720, Settings, the ranking page and the details dialog scale to 2/3 of the 1080p pixel size and remain fully visible. With system density forced to 160dpi, they keep the same 960×540dp adaptive canvas. 4K, other aspect ratios and HyperOS TV firmware have not been tested.
+- 2.0.2 was also tested on a Xiaomi Box 5 (Android 14, HyperOS, non-root with Shizuku) and a Samsung SM-F731U (Android 15, root), covering display info, app usage ranking, returning Home and sort changes.
 
 ## Build
 

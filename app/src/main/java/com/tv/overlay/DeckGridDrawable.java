@@ -5,71 +5,85 @@ import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.util.DisplayMetrics;
 
-/** 舞台/预览底：圆角近黑面 + 细网格 + 细描边；全 Canvas 绘制，兼容 Android 4.0。 */
+/* JADX INFO: loaded from: classes.dex */
 public class DeckGridDrawable extends Drawable {
-
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint grid = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float gridStep;
+    private final float radius;
+    private final Paint fill = new Paint(1);
+    private final Paint stroke = new Paint(1);
+    private final Paint grid = new Paint(1);
     private final Path clip = new Path();
     private final RectF rect = new RectF();
-    private final float radius;
-    private final float gridStep;
 
     public DeckGridDrawable(Context ctx) {
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-        radius = 8f * dm.density;
-        gridStep = 22f * dm.density;
-        fill.setColor(0xFF07090B);
-        stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(Math.max(1f, dm.density));
-        stroke.setColor(0xFF222830);
-        grid.setStrokeWidth(Math.max(1f, dm.density * 0.8f));
-        grid.setColor(0x0AFFFFFF);
+        this.radius = dm.density * 8.0f;
+        this.gridStep = dm.density * 22.0f;
+        this.fill.setColor(-16316149);
+        this.stroke.setStyle(Paint.Style.STROKE);
+        this.stroke.setStrokeWidth(Math.max(1.0f, dm.density));
+        this.stroke.setColor(-14538704);
+        this.grid.setStrokeWidth(Math.max(1.0f, dm.density * 0.8f));
+        this.grid.setColor(184549375);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public void draw(Canvas canvas) {
-        RectF r = rect;
+        RectF r = this.rect;
         r.set(getBounds());
-        if (r.width() <= 0f || r.height() <= 0f) return;
-        clip.reset();
-        clip.addRoundRect(r, radius, radius, Path.Direction.CW);
-
-        canvas.drawRoundRect(r, radius, radius, fill);
+        if (r.width() <= 0.0f || r.height() <= 0.0f) {
+            return;
+        }
+        this.clip.reset();
+        this.clip.addRoundRect(r, this.radius, this.radius, Path.Direction.CW);
+        canvas.drawRoundRect(r, this.radius, this.radius, this.fill);
         int save = canvas.save();
-        canvas.clipPath(clip);
-        for (float x = r.left + gridStep; x < r.right; x += gridStep) {
-            canvas.drawLine(x, r.top, x, r.bottom, grid);
+        canvas.clipPath(this.clip);
+        float x = r.left;
+        float f = this.gridStep;
+        while (true) {
+            x += f;
+            if (x >= r.right) {
+                break;
+            }
+            canvas.drawLine(x, r.top, x, r.bottom, this.grid);
+            f = this.gridStep;
         }
-        for (float y = r.top + gridStep; y < r.bottom; y += gridStep) {
-            canvas.drawLine(r.left, y, r.right, y, grid);
+        float y = r.top;
+        float f2 = this.gridStep;
+        while (true) {
+            y += f2;
+            if (y < r.bottom) {
+                canvas.drawLine(r.left, y, r.right, y, this.grid);
+                f2 = this.gridStep;
+            } else {
+                canvas.restoreToCount(save);
+                canvas.drawRoundRect(r, this.radius, this.radius, this.stroke);
+                return;
+            }
         }
-        canvas.restoreToCount(save);
-        canvas.drawRoundRect(r, radius, radius, stroke);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public void setAlpha(int alpha) {
-        fill.setAlpha(alpha);
-        stroke.setAlpha(alpha);
-        grid.setAlpha(alpha);
+        this.fill.setAlpha(alpha);
+        this.stroke.setAlpha(alpha);
+        this.grid.setAlpha(alpha);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public void setColorFilter(ColorFilter colorFilter) {
-        fill.setColorFilter(colorFilter);
-        stroke.setColorFilter(colorFilter);
-        grid.setColorFilter(colorFilter);
+        this.fill.setColorFilter(colorFilter);
+        this.stroke.setColorFilter(colorFilter);
+        this.grid.setColorFilter(colorFilter);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public int getOpacity() {
-        return PixelFormat.OPAQUE;
+        return -1;
     }
 }

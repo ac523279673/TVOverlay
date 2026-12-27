@@ -1,45 +1,37 @@
 package com.tv.overlay;
 
-import android.annotation.SuppressLint;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 
-/**
- * 跟踪当前前台应用包名（用于估算当前应用的实时下行码率）。
- *
- * 使用 UsageStatsManager.queryEvents()（Android 5.0+，通常需要「使用情况访问」权限），
- * 只读取应用切换事件里的事件包名，不读取界面内容，也不涉及无障碍服务。
- * 查询失败或没有权限时返回 null，悬浮窗的码率位会显示 --，不影响其他功能。
- */
-@SuppressLint({"NewApi", "InlinedApi"})
+/* JADX INFO: loaded from: classes.dex */
 final class ForegroundAppTracker {
-
-    private long lastQueryEnd = 0L;
+    private long lastQueryEnd = 0;
     private String lastPackage = null;
 
+    ForegroundAppTracker() {
+    }
+
     String update(Context ctx, long now) {
+        long start;
         try {
-            UsageStatsManager usm =
-                    (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
-            if (usm == null) return lastPackage;
-
-            long start;
-            if (lastQueryEnd <= 0L) {
-                // 服务刚起来时先向前看 24 小时，避免用户已在播放中却读不到前台应用
-                start = Math.max(0L, now - 24L * 60L * 60L * 1000L);
-            } else {
-                start = Math.max(0L, lastQueryEnd - 1500L);
+            UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService("usagestats");
+            if (usm == null) {
+                return this.lastPackage;
             }
-
+            if (this.lastQueryEnd <= 0) {
+                start = Math.max(0L, now - 86400000);
+            } else {
+                long start2 = this.lastQueryEnd;
+                start = Math.max(0L, start2 - 1500);
+            }
             UsageEvents events = usm.queryEvents(start, now);
             if (events != null) {
                 UsageEvents.Event ev = new UsageEvents.Event();
-                long bestTs = -1L;
+                long bestTs = -1;
                 String bestPkg = null;
-                while (events.hasNextEvent()) {
-                    if (!events.getNextEvent(ev)) break;
-                    if (ev.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                while (events.hasNextEvent() && events.getNextEvent(ev)) {
+                    if (ev.getEventType() == 1) {
                         String pkg = ev.getPackageName();
                         long ts = ev.getTimeStamp();
                         if (pkg != null && ts >= bestTs) {
@@ -48,11 +40,14 @@ final class ForegroundAppTracker {
                         }
                     }
                 }
-                if (bestPkg != null) lastPackage = bestPkg;
+                if (bestPkg != null) {
+                    this.lastPackage = bestPkg;
+                }
             }
-            lastQueryEnd = now;
-        } catch (Throwable ignored) {
+            this.lastQueryEnd = now;
+            return this.lastPackage;
+        } catch (Throwable th) {
         }
-        return lastPackage;
+        return this.lastPackage;
     }
 }

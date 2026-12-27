@@ -6,10 +6,10 @@ import android.app.ProgressDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.res.Configuration;
-import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -19,7 +19,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.View;
@@ -29,539 +28,793 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
-
 import java.io.File;
+import java.util.concurrent.atomic.AtomicBoolean;
+import rikka.shizuku.ShizukuProvider;
 
+/* JADX INFO: loaded from: classes.dex */
 public class MainActivity extends Activity {
-
-    /** 四角名称，顺序与 Prefs.CORNER_* 一致 */
-    private static final int[] CORNER_LABELS = {
-            R.string.corner_tl, R.string.corner_tr,
-            R.string.corner_br, R.string.corner_bl
-    };
-
-    /** 悬浮窗文字可选颜色 */
-    private static final int[] PALETTE = {
-            0xFFFFFFFF, // 白
-            0xFF4FC3F7, // 青
-            0xFF82AAFF, // 蓝
-            0xFF6EE7A8, // 绿
-            0xFFFFD166, // 黄
-            0xFFFFB74D, // 橙
-            0xFFFF7B72, // 红
-            0xFFC792EA  // 紫
-    };
-
+    private static final long AUTO_UPDATE_CHECK_INTERVAL_MS = 43200000;
+    private static final int COLOR_ERR = -38037;
+    private static final int COLOR_MUTED = -7498077;
+    private static final int COLOR_OK = -10231629;
+    private static final int COLOR_WARN = -804789;
     private static final int PALETTE_DOWN = 0;
-    private static final int PALETTE_UP = 1;
     private static final int PALETTE_SPECS = 2;
-
-    /** 米字键盘里会移动悬浮窗的按钮，锁定后统一变淡，点击只提示解锁 */
-    private static final int[] KEYPAD_MOVE_IDS = {
-            R.id.btn_nw, R.id.btn_up, R.id.btn_ne,
-            R.id.btn_left, R.id.btn_center, R.id.btn_right,
-            R.id.btn_sw, R.id.btn_down, R.id.btn_se
-    };
-
-    private static final int[] SPEC_BTN_IDS = {
-            R.id.btn_spec_source, R.id.btn_spec_mode, R.id.btn_spec_res, R.id.btn_spec_fps,
-            R.id.btn_spec_total, R.id.btn_spec_video, R.id.btn_spec_audio,
-            R.id.btn_spec_decoder, R.id.btn_spec_depth, R.id.btn_spec_pixfmt
-    };
-    private static final int[] SPEC_BTN_LABELS = {
-            R.string.spec_lbl_source, R.string.spec_lbl_mode, R.string.spec_lbl_res,
-            R.string.spec_lbl_fps, R.string.spec_lbl_total, R.string.spec_lbl_video,
-            R.string.spec_lbl_audio, R.string.spec_lbl_decoder, R.string.spec_lbl_depth,
-            R.string.spec_lbl_pixfmt
-    };
-
-    private static final int[] PAGE_EYEBROWS = {
-            R.string.deck_page_eyebrow_perms, R.string.deck_page_eyebrow_layout,
-            R.string.deck_page_eyebrow_style, R.string.deck_page_eyebrow_about
-    };
-    private static final int[] PAGE_TITLES = {
-            R.string.deck_page_title_perms, R.string.deck_page_title_layout,
-            R.string.deck_page_title_style, R.string.deck_page_title_about
-    };
-    private static final int[] PAGE_SUBS = {
-            R.string.deck_page_sub_perms, R.string.deck_page_sub_layout,
-            R.string.deck_page_sub_style, R.string.deck_page_sub_about
-    };
-    private static final int[] PAGE_DEFAULT_FOCUS = {
-            R.id.btn_autostart, R.id.btn_lock, R.id.btn_bg, R.id.btn_update
-    };
-    /** 画面信息总开关 DOWN 落到当前页的画面信息控件（样式页直接进右列） */
-    private static final int[] PAGE_SPECS_FOCUS = {
-            R.id.btn_autostart, R.id.btn_lock, R.id.btn_spec_values_only, R.id.btn_update
-    };
-
-    private static final int COLOR_OK = 0xFF63E0B3;
-    private static final int COLOR_WARN = 0xFFF3B84B;
-    private static final int COLOR_ERR = 0xFFFF6B6B;
-    private static final int COLOR_MUTED = 0xFF8D96A3;
-
-    private static final int PILL_OK = 0;
+    private static final int PALETTE_UP = 1;
     private static final int PILL_ERR = 1;
-    private static final int PILL_WARN = 2;
     private static final int PILL_NEUTRAL = 3;
-
-    private Prefs prefs;
-    private TextView tvOverlayPerm;
-    private TextView tvUsagePerm;
-    private TextView tvAccPerm;
-    private TextView tvNotifyPerm;
-    private TextView tvVersion;
-    private TextView tvHint;
-    private View btnToggle;
-    private View btnBg;
-    private View btnLock;
+    private static final int PILL_OK = 0;
+    private static final int PILL_WARN = 2;
     private View btnAutoStart;
-    private Button btnStep;
+    private View btnBg;
     private Button btnKeypadTarget;
-    private Button btnUpdate;
+    private View btnLock;
+    private Button btnShizukuAuth;
+    private Button btnStep;
+    private Button btnSystemDiag;
+    private View btnToggle;
     private View btnToggleSpecs;
-    private Switch swOverlay;
-    private Switch swBg;
-    private Switch swLock;
+    private Button btnUpdate;
+    private View[] pages;
+    private Prefs prefs;
+    private View previewFlowBox;
+    private TextView previewOverlayTarget;
+    private View previewSpecsBox;
+    private View stagePreview;
     private Switch swAutoStart;
+    private Switch swBg;
+    private Switch swHideEmpty;
+    private Switch swLock;
+    private Switch swNetEstimate;
+    private Switch swOverlay;
     private Switch swSpecs;
     private Switch swValuesOnly;
-    private Switch swHideEmpty;
-    private TextView tvRunStatus;
+    private View[] tabs;
+    private TextView tvAboutChangesVer;
+    private TextView tvAboutMeta;
+    private TextView tvAboutVersion;
+    private TextView tvAboutVersionCode;
+    private TextView tvAccPerm;
+    private TextView tvAutoStartState;
+    private TextView tvBgState;
+    private TextView tvFlowDown;
+    private TextView tvFlowUp;
+    private TextView tvHideEmptyState;
+    private TextView tvHint;
     private TextView tvLockBadge;
     private TextView tvLockState;
-    private TextView tvBgState;
-    private TextView tvAutoStartState;
-    private TextView tvSpecsState;
-    private TextView tvValuesState;
-    private TextView tvHideEmptyState;
-    private TextView tvPosSummary;
-    private View[] tabs;
-    private View[] pages;
-    private int currentTab = 0;
-    private TextView tvSystemStatus;
-    private Button btnShizukuAuth;
-    private Button btnSystemDiag;
-    private boolean diagRunning = false;
-    private boolean specsCheckRunning = false;
-    private boolean resumed = false;
-
+    private TextView tvNetEstimateState;
+    private TextView tvNotifyPerm;
+    private TextView tvOverlayPerm;
     private TextView tvPageEyebrow;
-    private TextView tvPageTitle;
     private TextView tvPageSubtitle;
-    private TextView tvSizeValue;
-    private TextView tvSpecsSizeValue;
+    private TextView tvPageTitle;
     private TextView tvPosBadge;
-    private TextView tvRailUp;
+    private TextView tvPosSummary;
     private TextView tvRailDown;
     private TextView tvRailSpecs1;
     private TextView tvRailSpecs2;
     private TextView tvRailSpecs3;
-    private TextView tvFlowUp;
-    private TextView tvFlowDown;
+    private TextView tvRailUp;
+    private TextView tvRunStatus;
+    private TextView tvSizeValue;
     private TextView tvSpecsPreview1;
     private TextView tvSpecsPreview2;
     private TextView tvSpecsPreview3;
-    private View previewFlowBox;
-    private View previewSpecsBox;
-    private View stagePreview;
-    private TextView previewOverlayTarget;
-    private TextView tvAboutVersion;
-    private TextView tvAboutMeta;
-    private TextView tvAboutVersionCode;
-    private TextView tvAboutChangesVer;
-
-    /** 打开设置页时静默检查一次更新的节流间隔（12 小时），避免每次进设置页都去拉更新接口 */
-    private static final long AUTO_UPDATE_CHECK_INTERVAL_MS = 12L * 60 * 60 * 1000L;
+    private TextView tvSpecsSizeValue;
+    private TextView tvSpecsState;
+    private TextView tvSpecsHint;
+    private TextView tvSystemStatus;
+    private TextView tvUsagePerm;
+    private TextView tvValuesState;
+    private TextView tvVersion;
+    private static final int[] CORNER_LABELS = {R.string.corner_tl, R.string.corner_tr, R.string.corner_br, R.string.corner_bl};
+    private static final int[] PALETTE = {-1, -11549705, -8213761, -9508952, -11930, -18611, -33934, -3697942};
+    private static final int[] KEYPAD_MOVE_IDS = {R.id.btn_nw, R.id.btn_up, R.id.btn_ne, R.id.btn_left, R.id.btn_center, R.id.btn_right, R.id.btn_sw, R.id.btn_down, R.id.btn_se};
+    private static final int[] SPEC_BTN_IDS = {R.id.btn_spec_source, R.id.btn_spec_mode, R.id.btn_spec_res, R.id.btn_spec_fps, R.id.btn_spec_total, R.id.btn_spec_video, R.id.btn_spec_audio, R.id.btn_spec_decoder, R.id.btn_spec_depth, R.id.btn_spec_pixfmt};
+    private static final int[] SPEC_BTN_LABELS = {R.string.spec_lbl_source, R.string.spec_lbl_mode, R.string.spec_lbl_res, R.string.spec_lbl_fps, R.string.spec_lbl_total, R.string.spec_lbl_video, R.string.spec_lbl_audio, R.string.spec_lbl_decoder, R.string.spec_lbl_depth, R.string.spec_lbl_pixfmt};
+    private static final int[] PAGE_EYEBROWS = {R.string.deck_page_eyebrow_perms, R.string.deck_page_eyebrow_layout, R.string.deck_page_eyebrow_style, R.string.deck_page_eyebrow_about};
+    private static final int[] PAGE_TITLES = {R.string.deck_page_title_perms, R.string.deck_page_title_layout, R.string.deck_page_title_style, R.string.deck_page_title_about};
+    private static final int[] PAGE_SUBS = {R.string.deck_page_sub_perms, R.string.deck_page_sub_layout, R.string.deck_page_sub_style, R.string.deck_page_sub_about};
+    private static final int[] PAGE_DEFAULT_FOCUS = {R.id.btn_autostart, R.id.btn_lock, R.id.btn_bg, R.id.btn_update};
+    private static final int[] PAGE_SPECS_FOCUS = {R.id.btn_autostart, R.id.btn_lock, R.id.btn_spec_values_only, R.id.btn_update};
+    private int currentTab = 0;
+    private boolean diagRunning = false;
+    private boolean specsCheckRunning = false;
+    private int specsCheckSeq = 0;
+    private Thread specsCheckThread;
+    private Runnable specsCheckHintTask;
+    private volatile AtomicBoolean specsCheckCancel;
+    private boolean resumed = false;
     private boolean checkingUpdate = false;
     private boolean downloadingUpdate = false;
-    /** 已经下载好、但需要用户先到系统设置里允许「安装未知应用」 */
     private boolean pendingInstall = false;
-
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable refreshHintTask = new Runnable() { // from class: com.tv.overlay.MainActivity.8
+        @Override // java.lang.Runnable
+        public void run() {
+            if (MainActivity.this.resumed) {
+                MainActivity.this.updateUi();
+            }
+        }
+    };
+    private long lastNudgeToastAt = 0;
+    private long lastLockToastAt = 0;
+    private final Runnable livePreviewListener = new Runnable() { // from class: com.tv.overlay.MainActivity.9
+        @Override // java.lang.Runnable
+        public void run() {
+            if (MainActivity.this.resumed) {
+                MainActivity.this.updateLivePreview();
+            }
+        }
+    };
+    private final Runnable systemTick = new Runnable() { // from class: com.tv.overlay.MainActivity.13
+        @Override // java.lang.Runnable
+        public void run() {
+            if (MainActivity.this.resumed) {
+                MainActivity.this.updateLivePreview();
+                MainActivity.this.updateSystemUi();
+                MainActivity.this.handler.postDelayed(this, 1000L);
+            }
+        }
+    };
 
-    @Override
+    @Override // android.app.Activity, android.view.ContextThemeWrapper, android.content.ContextWrapper
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(UiScale.wrapBaseContext(base));
     }
 
-    @Override
+    @Override // android.app.Activity
     protected void onCreate(Bundle savedInstanceState) {
         UiScale.applyImmersive(this);
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
-            currentTab = savedInstanceState.getInt("current_tab", 0);
+            this.currentTab = savedInstanceState.getInt("current_tab", 0);
         }
         setContentView(R.layout.activity_main);
         UiScale.applyImmersive(this);
         Compat.setBg(findViewById(R.id.root_scroll), new DeckBackgroundDrawable(this));
         Fonts.apply(this, getWindow().getDecorView());
-        TextView tvHintResolution = findViewById(R.id.tv_hint_bar_right);
+        TextView tvHintResolution = (TextView) findViewById(R.id.tv_hint_bar_right);
         if (tvHintResolution != null) {
-            tvHintResolution.setText(getString(R.string.deck_hint_bar_res_fmt,
-                    getResources().getDisplayMetrics().widthPixels,
-                    getResources().getDisplayMetrics().heightPixels));
+            tvHintResolution.setText(getString(R.string.deck_hint_bar_res_fmt, new Object[]{Integer.valueOf(getResources().getDisplayMetrics().widthPixels), Integer.valueOf(getResources().getDisplayMetrics().heightPixels)}));
         }
-        prefs = new Prefs(this);
-        // v1.10：开启画面信息改为必须 Shizuku 或 root；升级后先关闭旧开关，等用户手动开启并授权
-        if (!prefs.specsGateMigrated()) {
-            prefs.setShowSpecs(false);
-            prefs.setSystemCapture(false);
-            prefs.setRootMode(false);
-            prefs.setPendingSpecsEnable(false);
-            prefs.setSpecsGateMigrated(true);
+        this.prefs = new Prefs(this);
+        if (!this.prefs.specsGateMigrated()) {
+            this.prefs.setShowSpecs(false);
+            this.prefs.setSystemCapture(false);
+            this.prefs.setRootMode(false);
+            this.prefs.setPendingSpecsEnable(false);
+            this.prefs.setSpecsGateMigrated(true);
             RootCaptureProbe.resetSnapshot();
         }
-
-        tvOverlayPerm = findViewById(R.id.tv_perm_overlay);
-        tvUsagePerm = findViewById(R.id.tv_perm_usage);
-        tvAccPerm = findViewById(R.id.tv_perm_accessibility);
-        tvNotifyPerm = findViewById(R.id.tv_perm_notify);
-        tvVersion = findViewById(R.id.tv_version);
-        tvHint = findViewById(R.id.tv_hint);
-        btnToggle = findViewById(R.id.btn_toggle);
-        btnBg = findViewById(R.id.btn_bg);
-        btnLock = findViewById(R.id.btn_lock);
-        btnAutoStart = findViewById(R.id.btn_autostart);
-        btnStep = findViewById(R.id.btn_step);
-        btnKeypadTarget = findViewById(R.id.btn_keypad_target);
-        btnUpdate = findViewById(R.id.btn_update);
-        btnToggleSpecs = findViewById(R.id.btn_toggle_specs);
-        swOverlay = findViewById(R.id.switch_overlay);
-        swBg = findViewById(R.id.switch_bg);
-        swLock = findViewById(R.id.switch_lock);
-        swAutoStart = findViewById(R.id.switch_autostart);
-        swSpecs = findViewById(R.id.switch_specs);
-        swValuesOnly = findViewById(R.id.switch_values_only);
-        swHideEmpty = findViewById(R.id.switch_hide_empty);
-        tvRunStatus = findViewById(R.id.tv_run_status);
-        tvLockBadge = findViewById(R.id.tv_lock_badge);
-        tvLockState = findViewById(R.id.tv_lock_state);
-        tvBgState = findViewById(R.id.tv_bg_state);
-        tvAutoStartState = findViewById(R.id.tv_autostart_state);
-        tvSpecsState = findViewById(R.id.tv_specs_state);
-        tvValuesState = findViewById(R.id.tv_values_state);
-        tvHideEmptyState = findViewById(R.id.tv_hide_empty_state);
-        tvPosSummary = findViewById(R.id.tv_pos_summary);
-        tvPageEyebrow = findViewById(R.id.tv_page_eyebrow);
-        tvPageTitle = findViewById(R.id.tv_page_title);
-        tvPageSubtitle = findViewById(R.id.tv_page_subtitle);
-        tvSizeValue = findViewById(R.id.tv_size_value);
-        tvSpecsSizeValue = findViewById(R.id.tv_specs_size_value);
-        tvPosBadge = findViewById(R.id.tv_pos_badge);
-        tvRailUp = findViewById(R.id.tv_rail_up);
-        tvRailDown = findViewById(R.id.tv_rail_down);
-        tvRailSpecs1 = findViewById(R.id.tv_rail_specs_1);
-        tvRailSpecs2 = findViewById(R.id.tv_rail_specs_2);
-        tvRailSpecs3 = findViewById(R.id.tv_rail_specs_3);
-        tvFlowUp = findViewById(R.id.tv_flow_up);
-        tvFlowDown = findViewById(R.id.tv_flow_down);
-        tvSpecsPreview1 = findViewById(R.id.tv_specs_preview_1);
-        tvSpecsPreview2 = findViewById(R.id.tv_specs_preview_2);
-        tvSpecsPreview3 = findViewById(R.id.tv_specs_preview_3);
-        previewFlowBox = findViewById(R.id.preview_flow_box);
-        previewSpecsBox = findViewById(R.id.preview_specs_box);
-        stagePreview = findViewById(R.id.stage_preview);
-        previewOverlayTarget = findViewById(R.id.preview_overlay_target);
-        if (stagePreview != null) {
-            stagePreview.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
-                    updatePositionPreview());
+        this.tvOverlayPerm = (TextView) findViewById(R.id.tv_perm_overlay);
+        this.tvUsagePerm = (TextView) findViewById(R.id.tv_perm_usage);
+        this.tvAccPerm = (TextView) findViewById(R.id.tv_perm_accessibility);
+        this.tvNotifyPerm = (TextView) findViewById(R.id.tv_perm_notify);
+        this.tvVersion = (TextView) findViewById(R.id.tv_version);
+        this.tvHint = (TextView) findViewById(R.id.tv_hint);
+        this.btnToggle = findViewById(R.id.btn_toggle);
+        this.btnBg = findViewById(R.id.btn_bg);
+        this.btnLock = findViewById(R.id.btn_lock);
+        this.btnAutoStart = findViewById(R.id.btn_autostart);
+        this.btnStep = (Button) findViewById(R.id.btn_step);
+        this.btnKeypadTarget = (Button) findViewById(R.id.btn_keypad_target);
+        this.btnUpdate = (Button) findViewById(R.id.btn_update);
+        this.btnToggleSpecs = findViewById(R.id.btn_toggle_specs);
+        this.swOverlay = (Switch) findViewById(R.id.switch_overlay);
+        this.swBg = (Switch) findViewById(R.id.switch_bg);
+        this.swLock = (Switch) findViewById(R.id.switch_lock);
+        this.swAutoStart = (Switch) findViewById(R.id.switch_autostart);
+        this.swSpecs = (Switch) findViewById(R.id.switch_specs);
+        this.swValuesOnly = (Switch) findViewById(R.id.switch_values_only);
+        this.swHideEmpty = (Switch) findViewById(R.id.switch_hide_empty);
+        this.swNetEstimate = (Switch) findViewById(R.id.switch_net_estimate);
+        this.tvRunStatus = (TextView) findViewById(R.id.tv_run_status);
+        this.tvLockBadge = (TextView) findViewById(R.id.tv_lock_badge);
+        this.tvLockState = (TextView) findViewById(R.id.tv_lock_state);
+        this.tvBgState = (TextView) findViewById(R.id.tv_bg_state);
+        this.tvAutoStartState = (TextView) findViewById(R.id.tv_autostart_state);
+        this.tvSpecsState = (TextView) findViewById(R.id.tv_specs_state);
+        this.tvSpecsHint = (TextView) findViewById(R.id.tv_specs_hint);
+        this.tvValuesState = (TextView) findViewById(R.id.tv_values_state);
+        this.tvHideEmptyState = (TextView) findViewById(R.id.tv_hide_empty_state);
+        this.tvNetEstimateState = (TextView) findViewById(R.id.tv_net_estimate_state);
+        this.tvPosSummary = (TextView) findViewById(R.id.tv_pos_summary);
+        this.tvPageEyebrow = (TextView) findViewById(R.id.tv_page_eyebrow);
+        this.tvPageTitle = (TextView) findViewById(R.id.tv_page_title);
+        this.tvPageSubtitle = (TextView) findViewById(R.id.tv_page_subtitle);
+        this.tvSizeValue = (TextView) findViewById(R.id.tv_size_value);
+        this.tvSpecsSizeValue = (TextView) findViewById(R.id.tv_specs_size_value);
+        this.tvPosBadge = (TextView) findViewById(R.id.tv_pos_badge);
+        this.tvRailUp = (TextView) findViewById(R.id.tv_rail_up);
+        this.tvRailDown = (TextView) findViewById(R.id.tv_rail_down);
+        this.tvRailSpecs1 = (TextView) findViewById(R.id.tv_rail_specs_1);
+        this.tvRailSpecs2 = (TextView) findViewById(R.id.tv_rail_specs_2);
+        this.tvRailSpecs3 = (TextView) findViewById(R.id.tv_rail_specs_3);
+        this.tvFlowUp = (TextView) findViewById(R.id.tv_flow_up);
+        this.tvFlowDown = (TextView) findViewById(R.id.tv_flow_down);
+        this.tvSpecsPreview1 = (TextView) findViewById(R.id.tv_specs_preview_1);
+        this.tvSpecsPreview2 = (TextView) findViewById(R.id.tv_specs_preview_2);
+        this.tvSpecsPreview3 = (TextView) findViewById(R.id.tv_specs_preview_3);
+        this.previewFlowBox = findViewById(R.id.preview_flow_box);
+        this.previewSpecsBox = findViewById(R.id.preview_specs_box);
+        this.stagePreview = findViewById(R.id.stage_preview);
+        this.previewOverlayTarget = (TextView) findViewById(R.id.preview_overlay_target);
+        if (this.stagePreview != null) {
+            this.stagePreview.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda38
+                @Override // android.view.View.OnLayoutChangeListener
+                public final void onLayoutChange(View view, int i, int i2, int i3, int i4, int i5, int i6, int i7, int i8) {
+                    MainActivity.this.lambda$onCreate$0(view, i, i2, i3, i4, i5, i6, i7, i8);
+                }
+            });
         }
-        tvAboutVersion = findViewById(R.id.tv_about_version);
-        tvAboutMeta = findViewById(R.id.tv_about_meta);
-        tvAboutVersionCode = findViewById(R.id.tv_about_version_code);
-        tvAboutChangesVer = findViewById(R.id.tv_about_changes_ver);
-        int[] gridCanvasIds = {
-                R.id.preview_rail_canvas, R.id.stage_preview, R.id.preview_smart_canvas,
-                R.id.preview_flow_canvas, R.id.preview_specs_canvas
-        };
+        this.tvAboutVersion = (TextView) findViewById(R.id.tv_about_version);
+        this.tvAboutMeta = (TextView) findViewById(R.id.tv_about_meta);
+        this.tvAboutVersionCode = (TextView) findViewById(R.id.tv_about_version_code);
+        this.tvAboutChangesVer = (TextView) findViewById(R.id.tv_about_changes_ver);
+        int[] gridCanvasIds = {R.id.preview_rail_canvas, R.id.stage_preview, R.id.preview_smart_canvas, R.id.preview_flow_canvas, R.id.preview_specs_canvas};
         for (int id : gridCanvasIds) {
             View canvas = findViewById(id);
-            if (canvas != null) Compat.setBg(canvas, new DeckGridDrawable(this));
+            if (canvas != null) {
+                Compat.setBg(canvas, new DeckGridDrawable(this));
+            }
         }
         initTabs();
-        tvSystemStatus = findViewById(R.id.tv_system_status);
-        btnShizukuAuth = findViewById(R.id.btn_shizuku_auth);
-        btnSystemDiag = findViewById(R.id.btn_system_diag);
-
+        this.tvSystemStatus = (TextView) findViewById(R.id.tv_system_status);
+        this.btnShizukuAuth = (Button) findViewById(R.id.btn_shizuku_auth);
+        this.btnSystemDiag = (Button) findViewById(R.id.btn_system_diag);
         ShizukuController.init(this);
-
-        // Aerial 式保活：进设置页就把同步账号准备好（幂等）
         RevivalSetup.ensureSync(this);
-        // 进入设置页时立刻监听并检查一次无障碍守护（进程刚被唤醒时也能补回/重绑）
         OverlayAccessibilityService.watchEnabledList(this);
         OverlayAccessibilityService.guardNow(this);
-
-        btnToggle.setOnClickListener(new View.OnClickListener() {
-            @Override
+        this.btnToggle.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.1
+            @Override // android.view.View.OnClickListener
             public void onClick(View v) {
-                toggleOverlay();
+                MainActivity.this.toggleOverlay();
             }
         });
-        if (btnToggleSpecs != null) {
-            btnToggleSpecs.setOnClickListener(v -> onSpecsClicked());
-            btnToggle.setNextFocusRightId(R.id.btn_toggle_specs);
-            btnToggleSpecs.setNextFocusLeftId(R.id.btn_toggle);
+        if (this.btnToggleSpecs != null) {
+            this.btnToggleSpecs.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda6
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$onCreate$1(view);
+                }
+            });
+            this.btnToggle.setNextFocusRightId(R.id.btn_toggle_specs);
+            this.btnToggleSpecs.setNextFocusLeftId(R.id.btn_toggle);
         }
-
-        findViewById(R.id.btn_grant_overlay).setOnClickListener(new View.OnClickListener() {
-            @Override
+        findViewById(R.id.btn_grant_overlay).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.2
+            @Override // android.view.View.OnClickListener
             public void onClick(View v) {
-                openOverlaySettings();
+                MainActivity.this.openOverlaySettings();
             }
         });
-
-        findViewById(R.id.btn_grant_usage).setOnClickListener(new View.OnClickListener() {
-            @Override
+        findViewById(R.id.btn_grant_usage).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.3
+            @Override // android.view.View.OnClickListener
             public void onClick(View v) {
-                openUsageSettings();
+                MainActivity.this.openUsageSettings();
             }
         });
-
-        findViewById(R.id.btn_grant_accessibility).setOnClickListener(new View.OnClickListener() {
-            @Override
+        findViewById(R.id.btn_grant_accessibility).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.4
+            @Override // android.view.View.OnClickListener
             public void onClick(View v) {
-                openAccessibilitySettings();
+                MainActivity.this.openAccessibilitySettings();
             }
         });
-
-        findViewById(R.id.btn_grant_notify).setOnClickListener(new View.OnClickListener() {
-            @Override
+        findViewById(R.id.btn_grant_notify).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.5
+            @Override // android.view.View.OnClickListener
             public void onClick(View v) {
-                openNotificationSettings();
+                MainActivity.this.openNotificationSettings();
             }
         });
-
-        btnUpdate.setOnClickListener(new View.OnClickListener() {
-            @Override
+        this.btnUpdate.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.6
+            @Override // android.view.View.OnClickListener
             public void onClick(View v) {
-                checkUpdate(false);
+                MainActivity.this.checkUpdate(false);
             }
         });
         View btnGithub = findViewById(R.id.btn_github);
         if (btnGithub != null) {
-            btnGithub.setOnClickListener(v -> openUpdateChannel());
+            btnGithub.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda16
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$onCreate$2(view);
+                }
+            });
         }
-
-        if (btnShizukuAuth != null) {
-            btnShizukuAuth.setOnClickListener(v -> onShizukuAuthClicked());
+        if (this.btnShizukuAuth != null) {
+            this.btnShizukuAuth.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda17
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$onCreate$3(view);
+                }
+            });
         }
-        if (btnSystemDiag != null) {
-            btnSystemDiag.setOnClickListener(v -> runSystemDiagnostics());
+        if (this.btnSystemDiag != null) {
+            this.btnSystemDiag.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda18
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$onCreate$4(view);
+                }
+            });
         }
-
-        // 米字键盘：四角吸附到屏幕对应角落，上下左右按步长微调
-        bindKeypadButton(R.id.btn_nw, () -> setCorner(Prefs.CORNER_TL));
-        bindKeypadButton(R.id.btn_up, () -> nudge(0, -1));
-        bindKeypadButton(R.id.btn_ne, () -> setCorner(Prefs.CORNER_TR));
-        bindKeypadButton(R.id.btn_left, () -> nudge(-1, 0));
-        bindKeypadButton(R.id.btn_center, () -> {
-            if (!requireUnlocked()) return;
-            if (keypadTargetsSpecs()) {
-                if (!OverlayService.moveSpecsToCenter()) toast(R.string.toast_need_specs_overlay);
-            } else if (!OverlayService.moveToCenter()) {
-                toast(R.string.toast_need_overlay);
+        bindKeypadButton(R.id.btn_nw, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda19
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$5();
             }
-            updateUi();
         });
-        bindKeypadButton(R.id.btn_right, () -> nudge(1, 0));
-        bindKeypadButton(R.id.btn_sw, () -> setCorner(Prefs.CORNER_BL));
-        bindKeypadButton(R.id.btn_down, () -> nudge(0, 1));
-        bindKeypadButton(R.id.btn_se, () -> setCorner(Prefs.CORNER_BR));
-        bindKeypadButton(R.id.btn_keypad_target, () -> toggleKeypadTarget());
-        bindKeypadButton(R.id.btn_step, () -> {
-            prefs.nextStepDp();
-            updateUi();
+        bindKeypadButton(R.id.btn_up, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda20
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$6();
+            }
         });
-
-        findViewById(R.id.btn_size_minus).setOnClickListener(v -> {
-            prefs.setTextSizeSp(prefs.textSizeSp() - 1);
-            updateUi();
+        bindKeypadButton(R.id.btn_ne, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda21
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$7();
+            }
         });
-        findViewById(R.id.btn_size_plus).setOnClickListener(v -> {
-            prefs.setTextSizeSp(prefs.textSizeSp() + 1);
-            updateUi();
+        bindKeypadButton(R.id.btn_left, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda23
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$8();
+            }
         });
-        findViewById(R.id.btn_specs_size_minus).setOnClickListener(v -> {
-            prefs.setSpecsTextSizeSp(prefs.specsTextSizeSp() - 1);
-            OverlayService.requestSpecsRefresh();
-            updateUi();
+        bindKeypadButton(R.id.btn_center, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda24
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$9();
+            }
         });
-        findViewById(R.id.btn_specs_size_plus).setOnClickListener(v -> {
-            prefs.setSpecsTextSizeSp(prefs.specsTextSizeSp() + 1);
-            OverlayService.requestSpecsRefresh();
-            updateUi();
+        bindKeypadButton(R.id.btn_right, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda39
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$10();
+            }
         });
-        findViewById(R.id.btn_specs_layout).setOnClickListener(v -> onSpecsLayoutClicked());
-
-        btnBg.setOnClickListener(v -> {
-            prefs.setShowBackground(!prefs.showBackground());
-            updateUi();
+        bindKeypadButton(R.id.btn_sw, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda40
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$11();
+            }
         });
-        btnLock.setOnClickListener(v -> {
-            boolean locked = !prefs.locked();
-            prefs.setLocked(locked);
-            toast(locked ? R.string.toast_locked_on : R.string.toast_locked_off);
-            updateUi();
+        bindKeypadButton(R.id.btn_down, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda41
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$12();
+            }
         });
-        btnAutoStart.setOnClickListener(v -> {
-            prefs.setAutoStart(!prefs.autoStart());
-            updateUi();
+        bindKeypadButton(R.id.btn_se, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda42
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$13();
+            }
+        });
+        bindKeypadButton(R.id.btn_keypad_target, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda43
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$14();
+            }
+        });
+        bindKeypadButton(R.id.btn_step, new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda1
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onCreate$15();
+            }
+        });
+        findViewById(R.id.btn_size_minus).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda2
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$16(view);
+            }
+        });
+        findViewById(R.id.btn_size_plus).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda3
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$17(view);
+            }
+        });
+        findViewById(R.id.btn_specs_size_minus).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda4
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$18(view);
+            }
+        });
+        findViewById(R.id.btn_specs_size_plus).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda5
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$19(view);
+            }
+        });
+        findViewById(R.id.btn_specs_layout).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda7
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$20(view);
+            }
+        });
+        this.btnBg.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda8
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$21(view);
+            }
+        });
+        this.btnLock.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda9
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$22(view);
+            }
+        });
+        this.btnAutoStart.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda10
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$23(view);
+            }
         });
         for (int i = 0; i < SPEC_BTN_IDS.length; i++) {
             final int field = i;
-            Button b = findViewById(SPEC_BTN_IDS[i]);
-            if (b == null) continue;
-            b.setOnClickListener(v -> {
-                prefs.setShowSpecField(field, !prefs.showSpecField(field));
-                requestSpecsUi();
-                updateUi();
-            });
+            Button b = (Button) findViewById(SPEC_BTN_IDS[i]);
+            if (b != null) {
+                b.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda12
+                    @Override // android.view.View.OnClickListener
+                    public final void onClick(View view) {
+                        MainActivity.this.lambda$onCreate$24(field, view);
+                    }
+                });
+            }
         }
-        View btnSpecValuesOnly = findViewById(R.id.btn_spec_values_only);
+        int i2 = R.id.btn_spec_values_only;
+        View btnSpecValuesOnly = findViewById(i2);
         if (btnSpecValuesOnly != null) {
-            btnSpecValuesOnly.setOnClickListener(v -> {
-                prefs.setSpecsValuesOnly(!prefs.specsValuesOnly());
-                requestSpecsUi();
-                updateUi();
+            btnSpecValuesOnly.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda13
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$onCreate$25(view);
+                }
             });
         }
         View btnSpecHideEmpty = findViewById(R.id.btn_spec_hide_empty);
         if (btnSpecHideEmpty != null) {
-            btnSpecHideEmpty.setOnClickListener(v -> {
-                prefs.setSpecsHideEmpty(!prefs.specsHideEmpty());
-                requestSpecsUi();
-                updateUi();
+            btnSpecHideEmpty.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda14
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$onCreate$26(view);
+                }
             });
         }
-
-        findViewById(R.id.btn_usage).setOnClickListener(v -> {
-            if (!hasUsageAccess()) {
-                toast(R.string.toast_need_usage);
-                return;
+        View btnNetEstimate = findViewById(R.id.btn_net_estimate);
+        if (btnNetEstimate != null) {
+            btnNetEstimate.setOnClickListener(new View.OnClickListener() {
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.toggleNetEstimate();
+                }
+            });
+        }
+        findViewById(R.id.btn_usage).setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda15
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.lambda$onCreate$27(view);
             }
-            startActivity(new Intent(this, AppUsageActivity.class));
         });
-
-        buildPalette(findViewById(R.id.palette_down), PALETTE_DOWN);
-        buildPalette(findViewById(R.id.palette_up), PALETTE_UP);
-        buildPalette(findViewById(R.id.palette_specs), PALETTE_SPECS);
+        buildPalette((LinearLayout) findViewById(R.id.palette_down), 0);
+        buildPalette((LinearLayout) findViewById(R.id.palette_up), 1);
+        buildPalette((LinearLayout) findViewById(R.id.palette_specs), 2);
         wireFocusGraph();
-
-        tvHint.setText(adbHint());
-        btnToggle.post(new Runnable() {
-            @Override
+        this.tvHint.setText(adbHint());
+        this.btnToggle.post(new Runnable() { // from class: com.tv.overlay.MainActivity.7
+            @Override // java.lang.Runnable
             public void run() {
-                if (!isFinishing() && btnToggle != null && btnToggle.isShown()) {
-                    btnToggle.requestFocus();
+                if (!MainActivity.this.isFinishing() && MainActivity.this.btnToggle != null && MainActivity.this.btnToggle.isShown()) {
+                    MainActivity.this.btnToggle.requestFocus();
                 }
             }
         });
     }
 
-    /** 四个分页 Tab：点按切换，遥控器左右键循环切换，OK 进入当前页第一个控件 */
-    private void initTabs() {
-        tabs = new View[]{
-                findViewById(R.id.tab_perms),
-                findViewById(R.id.tab_layout),
-                findViewById(R.id.tab_style),
-                findViewById(R.id.tab_about)
-        };
-        pages = new View[]{
-                findViewById(R.id.page_perms),
-                findViewById(R.id.page_layout),
-                findViewById(R.id.page_style),
-                findViewById(R.id.page_about)
-        };
-        for (int i = 0; i < tabs.length; i++) {
-            final int idx = i;
-            tabs[i].setOnClickListener(v -> {
-                showTab(idx);
-                focusPage(idx);
-            });
-            tabs[i].setOnKeyListener((v, keyCode, event) -> {
-                if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                        int dir = keyCode == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1;
-                        int next = (idx + dir + tabs.length) % tabs.length;
-                        showTab(next);
-                        tabs[next].requestFocus();
-                    }
-                    return true;
-                }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
-                        || keyCode == KeyEvent.KEYCODE_ENTER) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                        showTab(idx);
-                        focusPage(idx);
-                    }
-                    return true;
-                }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    return true;
-                }
-                return false;
-            });
-        }
-        showTab(currentTab >= 0 && currentTab < tabs.length ? currentTab : 0);
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$0(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+        updatePositionPreview();
     }
 
-    @Override
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$1(View v) {
+        onSpecsClicked();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$2(View v) {
+        openUpdateChannel();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$3(View v) {
+        onShizukuAuthClicked();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$4(View v) {
+        runSystemDiagnostics();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$5() {
+        setCorner(0);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$6() {
+        nudge(0, -1);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$7() {
+        setCorner(1);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$8() {
+        nudge(-1, 0);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$9() {
+        if (requireUnlocked()) {
+            if (keypadTargetsSpecs()) {
+                if (!OverlayService.moveSpecsToCenter()) {
+                    toast(R.string.toast_need_specs_overlay);
+                }
+            } else if (!OverlayService.moveToCenter()) {
+                toast(R.string.toast_need_overlay);
+            }
+            updateUi();
+        }
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$10() {
+        nudge(1, 0);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$11() {
+        setCorner(3);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$12() {
+        nudge(0, 1);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$13() {
+        setCorner(2);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$15() {
+        this.prefs.nextStepDp();
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$16(View v) {
+        this.prefs.setTextSizeSp(this.prefs.textSizeSp() - 1);
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$17(View v) {
+        this.prefs.setTextSizeSp(this.prefs.textSizeSp() + 1);
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$18(View v) {
+        this.prefs.setSpecsTextSizeSp(this.prefs.specsTextSizeSp() - 1);
+        OverlayService.requestSpecsRefresh();
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$19(View v) {
+        this.prefs.setSpecsTextSizeSp(this.prefs.specsTextSizeSp() + 1);
+        OverlayService.requestSpecsRefresh();
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$20(View v) {
+        onSpecsLayoutClicked();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$21(View v) {
+        this.prefs.setShowBackground(!this.prefs.showBackground());
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$22(View v) {
+        boolean locked = !this.prefs.locked();
+        this.prefs.setLocked(locked);
+        toast(locked ? R.string.toast_locked_on : R.string.toast_locked_off);
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$23(View v) {
+        this.prefs.setAutoStart(!this.prefs.autoStart());
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$24(int field, View v) {
+        this.prefs.setShowSpecField(field, !this.prefs.showSpecField(field));
+        requestSpecsUi();
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$25(View v) {
+        this.prefs.setSpecsValuesOnly(!this.prefs.specsValuesOnly());
+        requestSpecsUi();
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$26(View v) {
+        this.prefs.setSpecsHideEmpty(!this.prefs.specsHideEmpty());
+        requestSpecsUi();
+        updateUi();
+    }
+
+    private void toggleNetEstimate() {
+        boolean next = !this.prefs.specsNetEstimate();
+        this.prefs.setSpecsNetEstimate(next);
+        if (next && !this.prefs.showSpecField(Prefs.SPEC_FIELD_TOTAL_BITRATE)) {
+            this.prefs.setShowSpecField(Prefs.SPEC_FIELD_TOTAL_BITRATE, true);
+        }
+        requestSpecsUi();
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onCreate$27(View v) {
+        if (!hasUsageAccess()) {
+            toast(R.string.toast_need_usage);
+        } else {
+            startActivity(new Intent(this, (Class<?>) AppUsageActivity.class));
+        }
+    }
+
+    private void initTabs() {
+        int i = 0;
+        this.tabs = new View[]{findViewById(R.id.tab_perms), findViewById(R.id.tab_layout), findViewById(R.id.tab_style), findViewById(R.id.tab_about)};
+        this.pages = new View[]{findViewById(R.id.page_perms), findViewById(R.id.page_layout), findViewById(R.id.page_style), findViewById(R.id.page_about)};
+        for (int i2 = 0; i2 < this.tabs.length; i2++) {
+            final int idx = i2;
+            this.tabs[i2].setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda29
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.lambda$initTabs$28(idx, view);
+                }
+            });
+            this.tabs[i2].setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda30
+                @Override // android.view.View.OnKeyListener
+                public final boolean onKey(View view, int i3, KeyEvent keyEvent) {
+                    return MainActivity.this.lambda$initTabs$29(idx, view, i3, keyEvent);
+                }
+            });
+        }
+        int i3 = this.currentTab;
+        if (i3 >= 0 && this.currentTab < this.tabs.length) {
+            i = this.currentTab;
+        }
+        showTab(i);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$initTabs$28(int idx, View v) {
+        showTab(idx);
+        focusPage(idx);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$initTabs$29(int idx, View v, int keyCode, KeyEvent event) {
+        if (keyCode == 19 || keyCode == 20) {
+            if (event.getAction() == 0) {
+                int dir = keyCode == 20 ? 1 : -1;
+                int next = ((idx + dir) + this.tabs.length) % this.tabs.length;
+                showTab(next);
+                this.tabs[next].requestFocus();
+            }
+            return true;
+        }
+        if (keyCode != 22 && keyCode != 23 && keyCode != 66) {
+            return keyCode == 21;
+        }
+        if (event.getAction() == 0) {
+            showTab(idx);
+            focusPage(idx);
+        }
+        return true;
+    }
+
+    @Override // android.app.Activity
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putInt("current_tab", currentTab);
+        outState.putInt("current_tab", this.currentTab);
     }
 
-    @Override
+    @Override // android.app.Activity, android.content.ComponentCallbacks
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // 分辨率、屏幕比例或折叠形态变化后，按新的物理尺寸重建并重新换算自适应画布
         recreate();
     }
 
-    @Override
+    @Override // android.app.Activity, android.view.Window.Callback
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) UiScale.applyImmersive(this);
+        if (hasFocus) {
+            UiScale.applyImmersive(this);
+        }
     }
 
     private void showTab(int index) {
-        if (tabs == null || pages == null) return;
-        currentTab = index;
-        for (int i = 0; i < tabs.length; i++) {
-            boolean active = i == index;
-            tabs[i].setSelected(active);
-            pages[i].setVisibility(active ? View.VISIBLE : View.GONE);
+        if (this.tabs == null || this.pages == null) {
+            return;
         }
-        if (tvPageEyebrow != null) tvPageEyebrow.setText(PAGE_EYEBROWS[index]);
-        if (tvPageTitle != null) tvPageTitle.setText(PAGE_TITLES[index]);
-        if (tvPageSubtitle != null) {
-            tvPageSubtitle.setText(index == 0 && !RevivalSetup.supportsKeepAlive()
-                    ? R.string.deck_page_sub_perms_legacy : PAGE_SUBS[index]);
+        this.currentTab = index;
+        int i = 0;
+        while (i < this.tabs.length) {
+            int i2 = 0;
+            boolean active = i == index;
+            this.tabs[i].setSelected(active);
+            View view = this.pages[i];
+            if (!active) {
+                i2 = 8;
+            }
+            view.setVisibility(i2);
+            i++;
+        }
+        if (this.tvPageEyebrow != null) {
+            this.tvPageEyebrow.setText(PAGE_EYEBROWS[index]);
+        }
+        if (this.tvPageTitle != null) {
+            this.tvPageTitle.setText(PAGE_TITLES[index]);
+        }
+        if (this.tvPageSubtitle != null) {
+            this.tvPageSubtitle.setText((index != 0 || RevivalSetup.supportsKeepAlive()) ? PAGE_SUBS[index] : R.string.deck_page_sub_perms_legacy);
         }
         View defaultFocus = findViewById(PAGE_DEFAULT_FOCUS[index]);
-        if (btnToggle != null) {
-            btnToggle.setNextFocusDownId(PAGE_DEFAULT_FOCUS[index]);
-            btnToggle.setNextFocusLeftId(tabs[index].getId());
+        if (this.btnToggle != null) {
+            this.btnToggle.setNextFocusDownId(PAGE_DEFAULT_FOCUS[index]);
+            this.btnToggle.setNextFocusLeftId(this.tabs[index].getId());
         }
-        if (btnToggleSpecs != null) {
-            btnToggleSpecs.setNextFocusDownId(PAGE_SPECS_FOCUS[index]);
+        if (this.btnToggleSpecs != null) {
+            this.btnToggleSpecs.setNextFocusDownId(PAGE_SPECS_FOCUS[index]);
         }
         if (defaultFocus != null) {
-            tabs[index].setNextFocusRightId(PAGE_DEFAULT_FOCUS[index]);
+            this.tabs[index].setNextFocusRightId(PAGE_DEFAULT_FOCUS[index]);
         }
-        if (index == 2) updateLivePreview();
+        if (index == 2) {
+            updateLivePreview();
+        }
     }
 
-    @Override
+    @Override // android.app.Activity, android.view.KeyEvent.Callback
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         int idx = -1;
-        if (keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_4) {
-            idx = keyCode - KeyEvent.KEYCODE_1;
-        } else if (keyCode >= KeyEvent.KEYCODE_NUMPAD_1 && keyCode <= KeyEvent.KEYCODE_NUMPAD_4) {
-            idx = keyCode - KeyEvent.KEYCODE_NUMPAD_1;
+        if (keyCode >= 8 && keyCode <= 11) {
+            idx = keyCode - 8;
+        } else if (keyCode >= 145 && keyCode <= 148) {
+            idx = keyCode - 145;
         }
-        if (idx >= 0 && tabs != null && idx < tabs.length) {
+        if (idx >= 0 && this.tabs != null && idx < this.tabs.length) {
             showTab(idx);
             focusPage(idx);
             return true;
@@ -576,250 +829,267 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 底部文字刷新任务，连发时只跑最后一次，避免重复重建色板 */
-    private final Runnable refreshHintTask = new Runnable() {
-        @Override
-        public void run() {
-            // 排版 / 微调在服务线程里稍后落盘；刷新时一并同步位置标签、键盘摘要和提示
-            if (resumed) updateUi();
-        }
-    };
-
-    private long lastNudgeToastAt = 0L;
-    private long lastLockToastAt = 0L;
-
     private boolean requireUnlocked() {
-        if (!prefs.locked()) return true;
+        if (!this.prefs.locked()) {
+            return true;
+        }
         long now = System.currentTimeMillis();
-        if (now - lastLockToastAt > 1200L) {
-            lastLockToastAt = now;
+        if (now - this.lastLockToastAt > 1200) {
+            this.lastLockToastAt = now;
             toast(R.string.toast_position_locked);
+            return false;
         }
         return false;
     }
 
     private boolean keypadTargetsSpecs() {
-        if (!prefs.showSpecs()) return false;
-        // 只开画面信息悬浮窗时，米字键盘自动控制它
-        if (!prefs.enabled()) return true;
-        return prefs.keypadTarget() == Prefs.KEYPAD_TARGET_SPECS;
+        if (this.prefs.showSpecs()) {
+            return !this.prefs.enabled() || this.prefs.keypadTarget() == 1;
+        }
+        return false;
     }
 
-    private void toggleKeypadTarget() {
-        if (!prefs.showSpecs()) {
-            if (prefs.keypadTarget() != Prefs.KEYPAD_TARGET_MAIN) {
-                prefs.setKeypadTarget(Prefs.KEYPAD_TARGET_MAIN);
+    /* JADX INFO: Access modifiers changed from: private */
+    /* JADX INFO: renamed from: toggleKeypadTarget, reason: merged with bridge method [inline-methods] */
+    public void lambda$onCreate$14() {
+        if (!this.prefs.showSpecs()) {
+            if (this.prefs.keypadTarget() != 0) {
+                this.prefs.setKeypadTarget(0);
             }
             toast(R.string.toast_need_specs_overlay);
             updateUi();
             return;
         }
-        if (!prefs.enabled()) {
-            // 只有画面信息悬浮窗时没有可切换的目标
-            if (prefs.keypadTarget() != Prefs.KEYPAD_TARGET_SPECS) {
-                prefs.setKeypadTarget(Prefs.KEYPAD_TARGET_SPECS);
+        if (!this.prefs.enabled()) {
+            if (this.prefs.keypadTarget() != 1) {
+                this.prefs.setKeypadTarget(1);
             }
             toast(R.string.toast_need_overlay);
             updateUi();
             return;
         }
-        boolean toSpecs = prefs.keypadTarget() != Prefs.KEYPAD_TARGET_SPECS;
-        prefs.setKeypadTarget(toSpecs ? Prefs.KEYPAD_TARGET_SPECS : Prefs.KEYPAD_TARGET_MAIN);
+        boolean toSpecs = this.prefs.keypadTarget() != 1;
+        this.prefs.setKeypadTarget(toSpecs ? 1 : 0);
         toast(toSpecs ? R.string.toast_keypad_target_specs : R.string.toast_keypad_target_main);
         updateUi();
     }
 
     private void setCorner(int corner) {
-        if (!requireUnlocked()) return;
-        prefs.setStackCorner(-1);
+        if (!requireUnlocked()) {
+            return;
+        }
         if (keypadTargetsSpecs()) {
             if (!OverlayService.moveSpecsToCorner(corner)) {
                 toast(R.string.toast_need_specs_overlay);
                 return;
             }
+            this.prefs.setStackCorner(-1);
         } else {
-            prefs.setCorner(corner);
+            this.prefs.setStackCorner(-1);
+            this.prefs.setCorner(corner);
             OverlayService.applyCornerNow(corner);
         }
         updateUi();
     }
 
-    /** 遥控器 OK/Enter 与触摸点击统一走 performClick */
     private void bindKeypadButton(int id, final Runnable action) {
         View b = findViewById(id);
-        if (b == null) return;
-        b.setOnClickListener(v -> action.run());
-        b.setOnKeyListener((v, keyCode, event) -> {
-            if (keyCode != KeyEvent.KEYCODE_DPAD_CENTER
-                    && keyCode != KeyEvent.KEYCODE_ENTER
-                    && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) {
-                return false;
+        if (b == null) {
+            return;
+        }
+        b.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda26
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                action.run();
             }
-            if (event.getAction() == KeyEvent.ACTION_UP) {
-                v.performClick();
-            }
-            return true;
         });
+        b.setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda27
+            @Override // android.view.View.OnKeyListener
+            public final boolean onKey(View view, int i, KeyEvent keyEvent) {
+                return MainActivity.lambda$bindKeypadButton$31(view, i, keyEvent);
+            }
+        });
+    }
+
+    static /* synthetic */ boolean lambda$bindKeypadButton$31(View v, int keyCode, KeyEvent event) {
+        if (keyCode != 23 && keyCode != 66 && keyCode != 160) {
+            return false;
+        }
+        if (event.getAction() == 1) {
+            v.performClick();
+        }
+        return true;
     }
 
     private void nudge(int dirX, int dirY) {
-        if (!requireUnlocked()) return;
-        int step = prefs.stepDp();
-        boolean specs = keypadTargetsSpecs();
-        boolean moved = specs
-                ? OverlayService.nudgeSpecsByDp(dirX * step, dirY * step)
-                : OverlayService.nudgeByDp(dirX * step, dirY * step);
-        if (!moved) {
-            long now = System.currentTimeMillis();
-            if (now - lastNudgeToastAt > 1500L) {
-                lastNudgeToastAt = now;
-                toast(specs ? R.string.toast_need_specs_overlay : R.string.toast_need_overlay);
+        boolean moved;
+        if (requireUnlocked()) {
+            int step = this.prefs.stepDp();
+            boolean specs = keypadTargetsSpecs();
+            if (specs) {
+                moved = OverlayService.nudgeSpecsByDp(dirX * step, dirY * step);
+            } else {
+                moved = OverlayService.nudgeByDp(dirX * step, dirY * step);
             }
-            return;
+            if (!moved) {
+                long now = System.currentTimeMillis();
+                if (now - this.lastNudgeToastAt > 1500) {
+                    this.lastNudgeToastAt = now;
+                    toast(specs ? R.string.toast_need_specs_overlay : R.string.toast_need_overlay);
+                    return;
+                }
+                return;
+            }
+            scheduleHintRefresh();
         }
-        scheduleHintRefresh();
     }
 
     private void onSpecsLayoutClicked() {
-        if (!requireUnlocked()) return;
-        if (!prefs.showSpecs()) {
-            toast(R.string.toast_specs_layout_off);
-            return;
+        if (requireUnlocked()) {
+            if (!this.prefs.showSpecs()) {
+                toast(R.string.toast_specs_layout_off);
+            } else if (!this.prefs.enabled()) {
+                toast(R.string.toast_need_overlay);
+            } else {
+                new AlertDialog.Builder(this).setTitle(R.string.specs_layout_confirm_title).setMessage(R.string.specs_layout_confirm_msg).setPositiveButton(R.string.specs_layout_confirm_ok, new DialogInterface.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda28
+                    @Override // android.content.DialogInterface.OnClickListener
+                    public final void onClick(DialogInterface dialogInterface, int i) {
+                        MainActivity.this.lambda$onSpecsLayoutClicked$32(dialogInterface, i);
+                    }
+                }).setNegativeButton(R.string.btn_cancel, (DialogInterface.OnClickListener) null).show();
+            }
         }
-        if (!prefs.enabled()) {
-            toast(R.string.toast_need_overlay);
-            return;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.specs_layout_confirm_title)
-                .setMessage(R.string.specs_layout_confirm_msg)
-                .setPositiveButton(R.string.specs_layout_confirm_ok, (d, w) -> doSpecsLayout())
-                .setNegativeButton(R.string.btn_cancel, null)
-                .show();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onSpecsLayoutClicked$32(DialogInterface d, int w) {
+        doSpecsLayout();
     }
 
     private void doSpecsLayout() {
-        if (!requireUnlocked()) return;
-        if (!prefs.showSpecs()) {
-            toast(R.string.toast_specs_layout_off);
-            return;
+        if (requireUnlocked()) {
+            if (!this.prefs.showSpecs()) {
+                toast(R.string.toast_specs_layout_off);
+            } else if (!OverlayService.smartArrangeSpecs()) {
+                toast(R.string.toast_need_overlay);
+            } else {
+                toast(R.string.toast_specs_layout_done);
+                scheduleHintRefresh();
+            }
         }
-        if (!OverlayService.smartArrangeSpecs()) {
-            toast(R.string.toast_need_overlay);
-            return;
-        }
-        toast(R.string.toast_specs_layout_done);
-        scheduleHintRefresh();
     }
 
     private void scheduleHintRefresh() {
-        if (tvHint == null) return;
-        tvHint.removeCallbacks(refreshHintTask);
-        tvHint.postDelayed(refreshHintTask, 140);
+        if (this.tvHint == null) {
+            return;
+        }
+        this.tvHint.removeCallbacks(this.refreshHintTask);
+        this.tvHint.postDelayed(this.refreshHintTask, 140L);
     }
 
-    private final Runnable livePreviewListener = new Runnable() {
-        @Override
-        public void run() {
-            if (resumed) updateLivePreview();
-        }
-    };
-
-    @Override
+    @Override // android.app.Activity
     protected void onPause() {
         OverlayService.setLivePreviewListener(null);
         OverlayService.detachUiHost();
-        resumed = false;
-        handler.removeCallbacks(systemTick);
+        this.resumed = false;
+        this.handler.removeCallbacks(this.systemTick);
         super.onPause();
     }
 
-    @Override
+    @Override // android.app.Activity
     protected void onDestroy() {
-        handler.removeCallbacks(systemTick);
+        cancelSpecsCheck();
+        this.handler.removeCallbacks(this.systemTick);
         super.onDestroy();
     }
 
-    @Override
+    @Override // android.app.Activity
     protected void onResume() {
         super.onResume();
-        resumed = true;
-        android.view.View decor = getWindow().getDecorView();
-        decor.post(() -> {
-            if (resumed && !isFinishing()) {
-                OverlayService.attachUiHost(getApplicationContext(), getWindowManager(), decor.getWindowToken());
+        this.resumed = true;
+        final View decor = getWindow().getDecorView();
+        decor.post(new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda33
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.lambda$onResume$33(decor);
             }
         });
-        if (!prefs.showSpecs() && prefs.keypadTarget() != Prefs.KEYPAD_TARGET_MAIN) {
-            prefs.setKeypadTarget(Prefs.KEYPAD_TARGET_MAIN);
+        if (!this.prefs.showSpecs() && this.prefs.keypadTarget() != 0) {
+            this.prefs.setKeypadTarget(0);
         }
         updateUi();
-        OverlayService.setLivePreviewListener(livePreviewListener);
-        handler.removeCallbacks(systemTick);
-        handler.postDelayed(systemTick, 1000L);
+        OverlayService.setLivePreviewListener(this.livePreviewListener);
+        this.handler.removeCallbacks(this.systemTick);
+        this.handler.postDelayed(this.systemTick, 1000L);
         healIfNeeded();
-        // 从系统无障碍页返回时检查一次：列表若被改写/服务未绑定，立即补回或重绑
         OverlayAccessibilityService.guardNow(this);
         handlePendingInstall();
-        // 打开设置页时静默检查一次更新（12 小时最多一次）；失败不打扰，手动点「检查更新」会提示原因
-        if (!checkingUpdate && !downloadingUpdate
-                && System.currentTimeMillis() - prefs.lastUpdateCheckAt()
-                > AUTO_UPDATE_CHECK_INTERVAL_MS) {
+        if (!this.checkingUpdate && !this.downloadingUpdate && System.currentTimeMillis() - this.prefs.lastUpdateCheckAt() > AUTO_UPDATE_CHECK_INTERVAL_MS) {
             checkUpdate(true);
         }
     }
 
-    /** 从「允许安装未知应用」设置页返回后，若已授权就继续调起安装器 */
-    private void handlePendingInstall() {
-        if (!pendingInstall) return;
-        if (!UpdateInstaller.updateFile(this).exists()) {
-            pendingInstall = false;
-            return;
-        }
-        if (UpdateInstaller.canInstall(this)) {
-            pendingInstall = false;
-            UpdateInstaller.install(this);
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$onResume$33(View decor) {
+        if (this.resumed && !isFinishing()) {
+            OverlayService.attachUiHost(getApplicationContext(), getWindowManager(), decor.getWindowToken());
         }
     }
 
-    /**
-     * 状态是「开启」但服务不在（开机阶段被清、无障碍刚恢复等）：
-     * 不用用户手动关一次再开，直接按后台安全的方式重新拉起（延迟 + 失败重试）。
-     */
+    private void handlePendingInstall() {
+        if (this.pendingInstall) {
+            if (!UpdateInstaller.updateFile(this).exists()) {
+                this.pendingInstall = false;
+            } else if (UpdateInstaller.canInstall(this)) {
+                this.pendingInstall = false;
+                UpdateInstaller.install(this);
+            }
+        }
+    }
+
     private void healIfNeeded() {
-        if (!prefs.anyOverlayEnabled() || OverlayService.running || OverlayService.hasInstance()) return;
-        if (!Compat.canShowOverlay(this)) return;
+        if (!this.prefs.anyOverlayEnabled() || OverlayService.running || OverlayService.hasInstance() || !Compat.canShowOverlay(this)) {
+            return;
+        }
         OverlayService.start(this, true);
     }
 
-    // ------------------------------------------------------------ 操作
-
-    private void toggleOverlay() {
-        if (prefs.enabled()) {
-            prefs.setEnabled(false);
-            if (prefs.showSpecs()) {
-                // 还有画面信息悬浮窗要显示：只移除流量窗，服务继续运行
+    /* JADX INFO: Access modifiers changed from: private */
+    public void toggleOverlay() {
+        if (this.prefs.enabled()) {
+            this.prefs.setEnabled(false);
+            if (this.prefs.showSpecs()) {
                 requestSpecsUi();
             } else {
                 OverlayService.stop(this);
             }
             toast(R.string.toast_overlay_off);
-            btnToggle.postDelayed(this::updateUi, 400);
+            this.btnToggle.postDelayed(new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda35
+                @Override // java.lang.Runnable
+                public final void run() {
+                    MainActivity.this.updateUi();
+                }
+            }, 400L);
             return;
         }
         if (!Compat.canShowOverlay(this)) {
             toast(R.string.toast_missing_overlay_perm);
             openOverlaySettings();
-            return;
+        } else {
+            this.prefs.setEnabled(true);
+            startOrRefreshOverlay();
+            toast(R.string.toast_overlay_on);
+            this.btnToggle.postDelayed(new Runnable() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda35
+                @Override // java.lang.Runnable
+                public final void run() {
+                    MainActivity.this.updateUi();
+                }
+            }, 400L);
         }
-        prefs.setEnabled(true);
-        startOrRefreshOverlay();
-        toast(R.string.toast_overlay_on);
-        btnToggle.postDelayed(this::updateUi, 400);
     }
 
-    /** 服务已在运行就通知它同步显隐，没运行才拉起，避免重复 startForegroundService */
-    private void startOrRefreshOverlay() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void startOrRefreshOverlay() {
         if (OverlayService.running || OverlayService.hasInstance()) {
             OverlayService.requestSpecsRefresh();
         } else {
@@ -827,20 +1097,16 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openOverlaySettings() {
-        Intent i;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void openOverlaySettings() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName()));
+            if (Build.VERSION.SDK_INT >= 23) {
+                Intent i = new Intent("android.settings.action.MANAGE_OVERLAY_PERMISSION", Uri.parse("package:" + getPackageName()));
                 startActivity(i);
                 toast(R.string.toast_open_overlay_page);
             } else {
-                // Android 6.0 以下没有悬浮窗授权页，权限在安装时就给了，
-                // 设置页只用来提供「强行停止 / 卸载」之类的操作
-                i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(i);
+                Intent i2 = new Intent("android.settings.APPLICATION_DETAILS_SETTINGS", Uri.parse("package:" + getPackageName()));
+                startActivity(i2);
                 toast(R.string.toast_open_app_page);
             }
         } catch (Exception e) {
@@ -848,38 +1114,43 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openAccessibilitySettings() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void openAccessibilitySettings() {
         try {
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            startActivity(new Intent("android.settings.ACCESSIBILITY_SETTINGS"));
             toast(R.string.toast_open_accessibility_page);
         } catch (Exception e) {
             toast(R.string.toast_no_settings_page);
         }
     }
 
-    private void openUsageSettings() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void openUsageSettings() {
         if (Compat.isLegacyUsage()) {
-            // 6.0 以下没有这个开关，也用不到它
             toast(R.string.toast_usage_legacy);
             return;
         }
         try {
-            startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            startActivity(new Intent("android.settings.USAGE_ACCESS_SETTINGS"));
             toast(R.string.toast_open_usage_page);
         } catch (Exception e) {
             toast(R.string.toast_no_settings_page);
         }
     }
 
-    private void openNotificationSettings() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void openNotificationSettings() {
+        Intent i;
         if (!RevivalSetup.supportsNotificationListener()) {
             toast(R.string.toast_notify_legacy);
             return;
         }
         try {
-            Intent i = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1
-                    ? new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                    : new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+            if (Build.VERSION.SDK_INT >= 22) {
+                i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+            } else {
+                i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+            }
             startActivity(i);
             toast(R.string.toast_open_notify_page);
         } catch (Exception e) {
@@ -887,321 +1158,365 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------ 版本更新（GitHub Releases）
-
-    private int currentVersionCode() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public int currentVersionCode() {
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             return (int) UpdateInstaller.versionCodeOf(pi);
-        } catch (Throwable t) {
+        } catch (Throwable th) {
             return 0;
         }
     }
 
-    private String currentVersionName() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public String currentVersionName() {
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             return pi.versionName == null ? "?" : pi.versionName;
-        } catch (Throwable t) {
+        } catch (Throwable th) {
             return "?";
         }
     }
 
-    /** @param silent true=打开设置页时的静默检查：是最新或失败都不弹窗 */
-    private void checkUpdate(final boolean silent) {
-        if (checkingUpdate || downloadingUpdate) return;
-        checkingUpdate = true;
-        prefs.setLastUpdateCheckAt(System.currentTimeMillis());
-        if (btnUpdate != null) {
-            btnUpdate.setEnabled(false);
-            btnUpdate.setText(R.string.btn_update_checking);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void checkUpdate(final boolean silent) {
+        if (this.checkingUpdate || this.downloadingUpdate) {
+            return;
         }
-        UpdateChecker.check(this, new UpdateChecker.Callback() {
-            @Override
+        this.checkingUpdate = true;
+        this.prefs.setLastUpdateCheckAt(System.currentTimeMillis());
+        if (this.btnUpdate != null) {
+            this.btnUpdate.setEnabled(false);
+            this.btnUpdate.setText(R.string.btn_update_checking);
+        }
+        UpdateChecker.check(this, new UpdateChecker.Callback() { // from class: com.tv.overlay.MainActivity.10
+            @Override // com.tv.overlay.UpdateChecker.Callback
             public void onResult(UpdateChecker.Info info, String error) {
-                checkingUpdate = false;
-                if (isFinishing()) return;
-                if (btnUpdate != null) {
-                    btnUpdate.setEnabled(true);
-                    btnUpdate.setText(R.string.btn_update);
+                MainActivity.this.checkingUpdate = false;
+                if (MainActivity.this.isFinishing()) {
+                    return;
+                }
+                if (MainActivity.this.btnUpdate != null) {
+                    MainActivity.this.btnUpdate.setEnabled(true);
+                    MainActivity.this.btnUpdate.setText(R.string.btn_update);
                 }
                 if (error != null) {
-                    if (!silent) showUpdateError(getString(R.string.update_check_failed_fmt, error));
-                    return;
-                }
-                if (info.versionCode <= currentVersionCode()) {
                     if (!silent) {
-                        Toast.makeText(MainActivity.this,
-                                getString(R.string.update_latest_fmt, currentVersionName()),
-                                Toast.LENGTH_SHORT).show();
+                        MainActivity.this.showUpdateError(MainActivity.this.getString(R.string.update_check_failed_fmt, new Object[]{error}));
                     }
-                    return;
+                } else {
+                    if (info.versionCode <= MainActivity.this.currentVersionCode()) {
+                        if (!silent) {
+                            Toast.makeText(MainActivity.this, MainActivity.this.getString(R.string.update_latest_fmt, new Object[]{MainActivity.this.currentVersionName()}), 0).show();
+                            return;
+                        }
+                        return;
+                    }
+                    MainActivity.this.showUpdateDialog(info);
                 }
-                showUpdateDialog(info);
             }
         });
     }
 
-    private void showUpdateDialog(final UpdateChecker.Info info) {
-        if (isFinishing()) return;
-        String log = info.changelog == null || info.changelog.trim().isEmpty()
-                ? getString(R.string.update_no_changelog) : info.changelog.trim();
-        String msg = getString(R.string.update_available_msg_fmt,
-                info.versionName, info.versionCode, currentVersionName(), log);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void showUpdateDialog(final UpdateChecker.Info info) {
+        if (isFinishing()) {
+            return;
+        }
+        String log = (info.changelog == null || info.changelog.trim().isEmpty()) ? getString(R.string.update_no_changelog) : info.changelog.trim();
+        String msg = getString(R.string.update_available_msg_fmt, new Object[]{info.versionName, Integer.valueOf(info.versionCode), currentVersionName(), log});
         try {
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.update_available_title)
-                    .setMessage(msg)
-                    .setPositiveButton(R.string.update_now, (d, w) -> startUpdateDownload(info))
-                    .setNegativeButton(R.string.update_later, null)
-                    .show();
-        } catch (Throwable t) {
-            // 极少数精简 ROM 的 AlertDialog 异常时，退回直接用 Toast 提示
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            new AlertDialog.Builder(this).setTitle(R.string.update_available_title).setMessage(msg).setPositiveButton(R.string.update_now, new DialogInterface.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda0
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i) {
+                    MainActivity.this.lambda$showUpdateDialog$34(info, dialogInterface, i);
+                }
+            }).setNegativeButton(R.string.update_later, (DialogInterface.OnClickListener) null).show();
+        } catch (Throwable th) {
+            Toast.makeText(this, msg, 1).show();
         }
     }
 
-    private void showUpdateError(String detail) {
-        if (isFinishing()) return;
-        try {
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.update_title)
-                    .setMessage(detail)
-                    .setPositiveButton(R.string.update_open_channel, (d, w) -> openUpdateChannel())
-                    .setNegativeButton(R.string.dialog_close, null)
-                    .show();
-        } catch (Throwable t) {
-            Toast.makeText(this, detail, Toast.LENGTH_LONG).show();
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$showUpdateDialog$34(UpdateChecker.Info info, DialogInterface d, int w) {
+        startUpdateDownload(info);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void showUpdateError(String detail) {
+        if (isFinishing()) {
+            return;
         }
+        try {
+            new AlertDialog.Builder(this).setTitle(R.string.update_title).setMessage(detail).setPositiveButton(R.string.update_open_channel, new DialogInterface.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda25
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i) {
+                    MainActivity.this.lambda$showUpdateError$35(dialogInterface, i);
+                }
+            }).setNegativeButton(R.string.dialog_close, (DialogInterface.OnClickListener) null).show();
+        } catch (Throwable th) {
+            Toast.makeText(this, detail, 1).show();
+        }
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$showUpdateError$35(DialogInterface d, int w) {
+        openUpdateChannel();
     }
 
     private void openUpdateChannel() {
         try {
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.CHANNEL_URL));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent i = new Intent("android.intent.action.VIEW", Uri.parse(UpdateChecker.CHANNEL_URL));
+            i.addFlags(268435456);
             startActivity(i);
-        } catch (Throwable t) {
+        } catch (Throwable th) {
             toast(R.string.toast_no_browser);
         }
     }
 
-    private void startUpdateDownload(final UpdateChecker.Info info) {
-        if (downloadingUpdate) return;
-        downloadingUpdate = true;
-        if (btnUpdate != null) {
-            btnUpdate.setEnabled(false);
-            btnUpdate.setText(R.string.btn_update_checking);
+    private void startUpdateDownload(UpdateChecker.Info info) {
+        if (this.downloadingUpdate) {
+            return;
+        }
+        this.downloadingUpdate = true;
+        if (this.btnUpdate != null) {
+            this.btnUpdate.setEnabled(false);
+            this.btnUpdate.setText(R.string.btn_update_checking);
         }
         final ProgressDialog pd = new ProgressDialog(this);
         pd.setMessage(getString(R.string.update_downloading));
         pd.setCancelable(false);
         try {
             pd.show();
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
-        UpdateInstaller.download(this, info.apkUrl, info.apkFallbackUrl, new UpdateInstaller.Callback() {
-            @Override
+        UpdateInstaller.download(this, info.apkUrl, info.apkFallbackUrl, new UpdateInstaller.Callback() { // from class: com.tv.overlay.MainActivity.11
+            @Override // com.tv.overlay.UpdateInstaller.Callback
             public void onDone(File file, String error) {
-                downloadingUpdate = false;
-                if (isFinishing()) return;
-                if (btnUpdate != null) {
-                    btnUpdate.setEnabled(true);
-                    btnUpdate.setText(R.string.btn_update);
-                }
-                try {
-                    if (pd.isShowing()) pd.dismiss();
-                } catch (Throwable ignored) {
-                }
-                if (error != null) {
-                    showUpdateError(getString(R.string.update_download_failed_fmt, error));
+                MainActivity.this.downloadingUpdate = false;
+                if (MainActivity.this.isFinishing()) {
                     return;
                 }
-                installDownloaded();
+                if (MainActivity.this.btnUpdate != null) {
+                    MainActivity.this.btnUpdate.setEnabled(true);
+                    MainActivity.this.btnUpdate.setText(R.string.btn_update);
+                }
+                try {
+                    if (pd.isShowing()) {
+                        pd.dismiss();
+                    }
+                } catch (Throwable th2) {
+                }
+                if (error != null) {
+                    MainActivity.this.showUpdateError(MainActivity.this.getString(R.string.update_download_failed_fmt, new Object[]{error}));
+                } else {
+                    MainActivity.this.installDownloaded();
+                }
             }
         });
     }
 
-    private void installDownloaded() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void installDownloaded() {
         if (!UpdateInstaller.canInstall(this)) {
-            pendingInstall = true;
-            Toast.makeText(this, R.string.update_need_install_perm, Toast.LENGTH_LONG).show();
+            this.pendingInstall = true;
+            Toast.makeText(this, R.string.update_need_install_perm, 1).show();
             UpdateInstaller.openInstallPermissionSettings(this);
             return;
         }
         UpdateInstaller.install(this);
     }
 
-    // ------------------------------------------------------------ 状态
-
-    /**
-     * Android 6.0 以下没有「使用情况访问」，NetworkStatsManager 也不存在，
-     * 排行只能用 TrafficStats 的本次开机数据，此时视为「不需要授权」。
-     */
     private boolean hasUsageAccess() {
-        if (Compat.isLegacyUsage()) return true;
+        if (Compat.isLegacyUsage()) {
+            return true;
+        }
         return UsageAccess.granted(this);
     }
 
-    private void updateUi() {
-        boolean overlayOk = Compat.canDrawOverlays(this);
-        boolean keepAlive = RevivalSetup.supportsKeepAlive();
-        boolean accSupported = OverlayAccessibilityService.supportsAccessibilityOverlay();
-        boolean accOk = accSupported && OverlayAccessibilityService.isEnabled(this);
-        boolean notifySupported = RevivalSetup.supportsNotificationListener();
-        boolean notifyOk = notifySupported && RevivalSetup.isNotificationAccessGranted(this);
-        boolean usageOk = hasUsageAccess();
-
-        // 无障碍与小米澎湃OS保活合并在同一张卡片里，旧系统两项都不支持时才隐藏整卡
-        View rowGuard = findViewById(R.id.row_guard);
-        if (rowGuard != null) {
-            rowGuard.setVisibility((accSupported || notifySupported) ? View.VISIBLE : View.GONE);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void updateUi() {
+        boolean zCanDrawOverlays = Compat.canDrawOverlays(this);
+        boolean zSupportsKeepAlive = RevivalSetup.supportsKeepAlive();
+        boolean zSupportsAccessibilityOverlay = OverlayAccessibilityService.supportsAccessibilityOverlay();
+        boolean z = zSupportsAccessibilityOverlay && OverlayAccessibilityService.isEnabled(this);
+        boolean zSupportsNotificationListener = RevivalSetup.supportsNotificationListener();
+        boolean z2 = zSupportsNotificationListener && RevivalSetup.isNotificationAccessGranted(this);
+        boolean zHasUsageAccess = hasUsageAccess();
+        View viewFindViewById = findViewById(R.id.row_guard);
+        if (viewFindViewById != null) {
+            viewFindViewById.setVisibility((zSupportsAccessibilityOverlay || zSupportsNotificationListener) ? 0 : 8);
         }
-        View grantAcc = findViewById(R.id.btn_grant_accessibility);
-        if (grantAcc != null) grantAcc.setVisibility(accSupported ? View.VISIBLE : View.GONE);
-        if (tvAccPerm != null) {
-            tvAccPerm.setVisibility(accSupported ? View.VISIBLE : View.GONE);
-            if (accSupported) {
-                setPill(tvAccPerm, getString(R.string.perm_acc_pill_fmt,
-                                getString(accOk ? R.string.status_on : R.string.status_off)),
-                        accOk ? PILL_OK : PILL_NEUTRAL);
+        View viewFindViewById2 = findViewById(R.id.btn_grant_accessibility);
+        if (viewFindViewById2 != null) {
+            viewFindViewById2.setVisibility(zSupportsAccessibilityOverlay ? 0 : 8);
+        }
+        if (this.tvAccPerm != null) {
+            this.tvAccPerm.setVisibility(zSupportsAccessibilityOverlay ? 0 : 8);
+            if (zSupportsAccessibilityOverlay) {
+                setPill(this.tvAccPerm, getString(R.string.perm_acc_pill_fmt, new Object[]{getString(z ? R.string.status_on : R.string.status_off)}), z ? 0 : 3);
             }
         }
-
-        if (accOk && !overlayOk) {
-            setPill(tvOverlayPerm, getString(R.string.deck_status_via_acc), PILL_OK);
+        if (!z || zCanDrawOverlays) {
+            setPill(this.tvOverlayPerm, grantText(zCanDrawOverlays), !zCanDrawOverlays ? 1 : 0);
         } else {
-            setPill(tvOverlayPerm, grantText(overlayOk), overlayOk ? PILL_OK : PILL_ERR);
+            setPill(this.tvOverlayPerm, getString(R.string.deck_status_via_acc), 0);
         }
-
-        if (tvNotifyPerm != null) {
-            tvNotifyPerm.setVisibility(notifySupported ? View.VISIBLE : View.GONE);
+        if (this.tvNotifyPerm != null) {
+            this.tvNotifyPerm.setVisibility(zSupportsNotificationListener ? 0 : 8);
         }
-        View grantNotify = findViewById(R.id.btn_grant_notify);
-        if (grantNotify != null) {
-            grantNotify.setVisibility(notifySupported ? View.VISIBLE : View.GONE);
+        View viewFindViewById3 = findViewById(R.id.btn_grant_notify);
+        if (viewFindViewById3 != null) {
+            viewFindViewById3.setVisibility(zSupportsNotificationListener ? 0 : 8);
         }
-        if (notifySupported) {
-            setPill(tvNotifyPerm, getString(R.string.perm_notify_pill_fmt, grantText(notifyOk)),
-                    notifyOk ? PILL_OK : PILL_NEUTRAL);
+        if (zSupportsNotificationListener) {
+            setPill(this.tvNotifyPerm, getString(R.string.perm_notify_pill_fmt, new Object[]{grantText(z2)}), z2 ? 0 : 3);
         }
-        tvVersion.setText(getString(R.string.version_line_fmt, currentVersionName()));
-        if (tvAboutVersion != null) tvAboutVersion.setText("v" + currentVersionName());
-        if (tvAboutMeta != null) {
-            tvAboutMeta.setText(getString(R.string.deck_about_meta_fmt, currentVersionCode()));
+        this.tvVersion.setText(getString(R.string.version_line_fmt, new Object[]{currentVersionName()}));
+        if (this.tvAboutVersion != null) {
+            this.tvAboutVersion.setText("v" + currentVersionName());
         }
-        if (tvAboutVersionCode != null) {
-            tvAboutVersionCode.setText(String.valueOf(currentVersionCode()));
+        if (this.tvAboutMeta != null) {
+            this.tvAboutMeta.setText(getString(R.string.deck_about_meta_fmt, new Object[]{Integer.valueOf(currentVersionCode())}));
         }
-        if (tvAboutChangesVer != null) tvAboutChangesVer.setText("v" + currentVersionName());
-
-        boolean usageNeeded = !Compat.isLegacyUsage();
-        if (!usageNeeded) {
-            setPill(tvUsagePerm, getString(R.string.status_not_needed), PILL_NEUTRAL);
+        if (this.tvAboutVersionCode != null) {
+            this.tvAboutVersionCode.setText(String.valueOf(currentVersionCode()));
+        }
+        if (this.tvAboutChangesVer != null) {
+            this.tvAboutChangesVer.setText("v" + currentVersionName());
+        }
+        boolean z3 = !Compat.isLegacyUsage();
+        if (!z3) {
+            setPill(this.tvUsagePerm, getString(R.string.status_not_needed), 3);
         } else {
-            setPill(tvUsagePerm, grantText(usageOk), usageOk ? PILL_OK : PILL_ERR);
+            setPill(this.tvUsagePerm, grantText(zHasUsageAccess), !zHasUsageAccess ? 1 : 0);
         }
-        View grantUsage = findViewById(R.id.btn_grant_usage);
-        if (grantUsage != null) {
-            grantUsage.setVisibility(usageNeeded ? View.VISIBLE : View.GONE);
+        View viewFindViewById4 = findViewById(R.id.btn_grant_usage);
+        if (viewFindViewById4 != null) {
+            viewFindViewById4.setVisibility(z3 ? 0 : 8);
         }
-
-        boolean on = prefs.enabled();
-        swOverlay.setChecked(on);
-        tvRunStatus.setText(on ? R.string.deck_status_running_traffic : R.string.status_stopped);
-        tvRunStatus.setTextColor(on ? COLOR_OK : COLOR_MUTED);
-        tvRunStatus.setSelected(on);
-
-        boolean bgOn = prefs.showBackground();
-        swBg.setChecked(bgOn);
-        tvBgState.setText(bgOn ? R.string.bg_state_translucent : R.string.bg_state_transparent);
-        tvBgState.setTextColor(bgOn ? COLOR_OK : COLOR_MUTED);
-
-        boolean locked = prefs.locked();
-        swLock.setChecked(locked);
-        tvLockState.setText(locked ? R.string.status_locked : R.string.status_unlocked);
-        tvLockBadge.setVisibility(locked ? View.VISIBLE : View.GONE);
-        btnLock.setSelected(locked);
-
-        boolean autoStart = prefs.autoStart();
-        swAutoStart.setChecked(autoStart);
-        tvAutoStartState.setText(autoStart ? R.string.status_on : R.string.status_off);
-        tvAutoStartState.setTextColor(autoStart ? COLOR_OK : COLOR_MUTED);
-        View arrowGuard = findViewById(R.id.arrow_guard);
-        if (arrowGuard != null) {
-            arrowGuard.setVisibility(keepAlive ? View.VISIBLE : View.GONE);
+        boolean zEnabled = this.prefs.enabled();
+        this.swOverlay.setChecked(zEnabled);
+        this.tvRunStatus.setText(zEnabled ? R.string.deck_status_running_traffic : R.string.status_stopped);
+        this.tvRunStatus.setTextColor(zEnabled ? COLOR_OK : COLOR_MUTED);
+        this.tvRunStatus.setSelected(zEnabled);
+        boolean zShowBackground = this.prefs.showBackground();
+        this.swBg.setChecked(zShowBackground);
+        this.tvBgState.setText(zShowBackground ? R.string.bg_state_translucent : R.string.bg_state_transparent);
+        this.tvBgState.setTextColor(zShowBackground ? COLOR_OK : COLOR_MUTED);
+        boolean zLocked = this.prefs.locked();
+        this.swLock.setChecked(zLocked);
+        this.tvLockState.setText(zLocked ? R.string.status_locked : R.string.status_unlocked);
+        this.tvLockBadge.setVisibility(zLocked ? 0 : 8);
+        this.btnLock.setSelected(zLocked);
+        boolean zAutoStart = this.prefs.autoStart();
+        this.swAutoStart.setChecked(zAutoStart);
+        this.tvAutoStartState.setText(zAutoStart ? R.string.status_on : R.string.status_off);
+        this.tvAutoStartState.setTextColor(zAutoStart ? COLOR_OK : COLOR_MUTED);
+        View viewFindViewById5 = findViewById(R.id.arrow_guard);
+        if (viewFindViewById5 != null) {
+            viewFindViewById5.setVisibility(zSupportsKeepAlive ? 0 : 8);
         }
-        View stepGuard = findViewById(R.id.step_guard);
-        if (stepGuard != null) {
-            stepGuard.setVisibility(keepAlive ? View.VISIBLE : View.GONE);
+        View viewFindViewById6 = findViewById(R.id.step_guard);
+        if (viewFindViewById6 != null) {
+            viewFindViewById6.setVisibility(zSupportsKeepAlive ? 0 : 8);
         }
-        TextView keepAliveNote = findViewById(R.id.tv_keepalive_note);
-        if (keepAliveNote != null) {
-            keepAliveNote.setText(keepAlive ? R.string.deck_keepalive_note
-                    : R.string.deck_keepalive_note_legacy);
+        TextView textView = (TextView) findViewById(R.id.tv_keepalive_note);
+        if (textView != null) {
+            textView.setText(zSupportsKeepAlive ? R.string.deck_keepalive_note : R.string.deck_keepalive_note_legacy);
         }
-
-        btnStep.setText(getString(R.string.btn_step_fmt, prefs.stepDp()));
-        boolean keypadSpecs = keypadTargetsSpecs();
-        if (btnKeypadTarget != null) {
-            btnKeypadTarget.setText(getString(R.string.btn_keypad_target_fmt,
-                    getString(keypadSpecs ? R.string.keypad_target_specs
-                            : R.string.keypad_target_main)));
+        this.btnStep.setText(getString(R.string.btn_step_fmt, new Object[]{Integer.valueOf(this.prefs.stepDp())}));
+        boolean zKeypadTargetsSpecs = keypadTargetsSpecs();
+        if (this.btnKeypadTarget != null) {
+            this.btnKeypadTarget.setText(getString(R.string.btn_keypad_target_fmt, new Object[]{getString(zKeypadTargetsSpecs ? R.string.keypad_target_specs : R.string.keypad_target_main)}));
         }
-        for (int id : KEYPAD_MOVE_IDS) {
-            View b = findViewById(id);
-            if (b != null) b.setAlpha(locked ? 0.55f : 1f);
+        int[] iArr = KEYPAD_MOVE_IDS;
+        int length = iArr.length;
+        int i = 0;
+        while (i < length) {
+            View viewFindViewById7 = findViewById(iArr[i]);
+            if (viewFindViewById7 != null) {
+                viewFindViewById7.setAlpha(zLocked ? 0.55f : 1.0f);
+            }
+            i++;
+            iArr = iArr;
         }
-
-        if (tvPosSummary != null) {
-            if (keypadSpecs) {
-                tvPosSummary.setText(R.string.keypad_summary_specs);
+        if (this.tvPosSummary != null) {
+            if (zKeypadTargetsSpecs) {
+                this.tvPosSummary.setText(R.string.keypad_summary_specs);
             } else {
-                String posText = prefs.corner() < 0
-                        ? getString(R.string.pos_free)
-                        : getString(CORNER_LABELS[prefs.corner()]);
-                tvPosSummary.setText(getString(R.string.keypad_summary_main_fmt,
-                        getString(R.string.keypad_target_main), posText));
+                this.tvPosSummary.setText(getString(R.string.keypad_summary_main_fmt, new Object[]{getString(R.string.keypad_target_main), this.prefs.corner() < 0 ? getString(R.string.pos_free) : getString(CORNER_LABELS[this.prefs.corner()])}));
             }
         }
-
-        boolean specsOn = prefs.showSpecs();
-        swSpecs.setChecked(specsOn);
-        tvSpecsState.setText(specsOn ? R.string.deck_status_running_specs : R.string.status_stopped);
-        tvSpecsState.setTextColor(specsOn ? COLOR_OK : COLOR_MUTED);
-        tvSpecsState.setSelected(specsOn);
-        View specsLayout = findViewById(R.id.btn_specs_layout);
-        if (specsLayout != null) specsLayout.setAlpha(specsOn && !locked ? 1f : 0.55f);
-        View specsMinus = findViewById(R.id.btn_specs_size_minus);
-        View specsPlus = findViewById(R.id.btn_specs_size_plus);
-        if (specsMinus != null) specsMinus.setAlpha(specsOn ? 1f : 0.55f);
-        if (specsPlus != null) specsPlus.setAlpha(specsOn ? 1f : 0.55f);
-        for (int i = 0; i < SPEC_BTN_IDS.length; i++) {
-            Button b = findViewById(SPEC_BTN_IDS[i]);
-            if (b == null) continue;
-            boolean fieldOn = prefs.showSpecField(i);
-            b.setSelected(fieldOn);
-            b.setText(SPEC_BTN_LABELS[i]);
-            b.setAlpha(specsOn ? 1f : 0.55f);
+        boolean zShowSpecs = this.prefs.showSpecs();
+        this.swSpecs.setChecked(zShowSpecs);
+        this.tvSpecsState.setText(zShowSpecs ? R.string.deck_status_running_specs : R.string.status_stopped);
+        this.tvSpecsState.setTextColor(zShowSpecs ? COLOR_OK : COLOR_MUTED);
+        this.tvSpecsState.setSelected(zShowSpecs);
+        View viewFindViewById8 = findViewById(R.id.btn_specs_layout);
+        if (viewFindViewById8 != null) {
+            viewFindViewById8.setAlpha((!zShowSpecs || zLocked) ? 0.55f : 1.0f);
         }
-        boolean vo = prefs.specsValuesOnly();
-        swValuesOnly.setChecked(vo);
-        tvValuesState.setText(vo ? R.string.status_on : R.string.status_off);
-        tvValuesState.setTextColor(vo ? COLOR_OK : COLOR_MUTED);
-        View valuesOnly = findViewById(R.id.btn_spec_values_only);
-        if (valuesOnly != null) {
-            valuesOnly.setSelected(vo);
-            valuesOnly.setAlpha(specsOn ? 1f : 0.55f);
+        View viewFindViewById9 = findViewById(R.id.btn_specs_size_minus);
+        View viewFindViewById10 = findViewById(R.id.btn_specs_size_plus);
+        if (viewFindViewById9 != null) {
+            viewFindViewById9.setAlpha(zShowSpecs ? 1.0f : 0.55f);
         }
-        boolean he = prefs.specsHideEmpty();
-        swHideEmpty.setChecked(he);
-        tvHideEmptyState.setText(he ? R.string.status_on : R.string.status_off);
-        tvHideEmptyState.setTextColor(he ? COLOR_OK : COLOR_MUTED);
-        View hideEmpty = findViewById(R.id.btn_spec_hide_empty);
-        if (hideEmpty != null) {
-            hideEmpty.setSelected(he);
-            hideEmpty.setAlpha(specsOn ? 1f : 0.55f);
+        if (viewFindViewById10 != null) {
+            viewFindViewById10.setAlpha(zShowSpecs ? 1.0f : 0.55f);
         }
-
+        int i2 = 0;
+        while (true) {
+            boolean z4 = zKeypadTargetsSpecs;
+            if (i2 >= SPEC_BTN_IDS.length) {
+                break;
+            }
+            Button button = (Button) findViewById(SPEC_BTN_IDS[i2]);
+            if (button != null) {
+                button.setSelected(this.prefs.showSpecField(i2));
+                button.setText(SPEC_BTN_LABELS[i2]);
+                button.setAlpha(zShowSpecs ? 1.0f : 0.55f);
+            }
+            i2++;
+            zKeypadTargetsSpecs = z4;
+            viewFindViewById8 = viewFindViewById8;
+        }
+        if (this.tvSpecsHint != null) {
+            if (this.prefs.rootMode()) {
+                this.tvSpecsHint.setText(R.string.deck_specs_hint);
+                this.tvSpecsHint.setTextColor(0xff6e7681);
+            } else {
+                this.tvSpecsHint.setText(this.prefs.systemCapture() ? R.string.specs_bitrate_hint_shizuku : R.string.specs_bitrate_hint_display);
+                this.tvSpecsHint.setTextColor(COLOR_WARN);
+            }
+        }
+        boolean zSpecsValuesOnly = this.prefs.specsValuesOnly();
+        this.swValuesOnly.setChecked(zSpecsValuesOnly);
+        this.tvValuesState.setText(zSpecsValuesOnly ? R.string.status_on : R.string.status_off);
+        this.tvValuesState.setTextColor(zSpecsValuesOnly ? COLOR_OK : COLOR_MUTED);
+        View viewFindViewById11 = findViewById(R.id.btn_spec_values_only);
+        if (viewFindViewById11 != null) {
+            viewFindViewById11.setSelected(zSpecsValuesOnly);
+            viewFindViewById11.setAlpha(zShowSpecs ? 1.0f : 0.55f);
+        }
+        boolean zSpecsHideEmpty = this.prefs.specsHideEmpty();
+        this.swHideEmpty.setChecked(zSpecsHideEmpty);
+        this.tvHideEmptyState.setText(zSpecsHideEmpty ? R.string.status_on : R.string.status_off);
+        this.tvHideEmptyState.setTextColor(zSpecsHideEmpty ? COLOR_OK : COLOR_MUTED);
+        View viewFindViewById12 = findViewById(R.id.btn_spec_hide_empty);
+        if (viewFindViewById12 != null) {
+            viewFindViewById12.setSelected(zSpecsHideEmpty);
+            viewFindViewById12.setAlpha(zShowSpecs ? 1.0f : 0.55f);
+        }
+        boolean zNetEstimate = this.prefs.specsNetEstimate();
+        this.swNetEstimate.setChecked(zNetEstimate);
+        this.tvNetEstimateState.setText(zNetEstimate ? R.string.status_on : R.string.status_off);
+        this.tvNetEstimateState.setTextColor(zNetEstimate ? COLOR_OK : COLOR_MUTED);
+        View viewNetEstimate = findViewById(R.id.btn_net_estimate);
+        if (viewNetEstimate != null) {
+            viewNetEstimate.setSelected(zNetEstimate);
+            viewNetEstimate.setAlpha(zShowSpecs ? 1.0f : 0.55f);
+        }
         updatePreviews();
         updatePositionPreview();
         updateSystemUi();
@@ -1209,164 +1524,210 @@ public class MainActivity extends Activity {
     }
 
     private void setPill(TextView tv, CharSequence text, int state) {
-        if (tv == null) return;
+        int textColor;
+        int fillColor;
+        int strokeColor;
+        if (tv == null) {
+            return;
+        }
         tv.setText(text);
-        int textColor, fillColor, strokeColor;
         switch (state) {
-            case PILL_OK:
+            case 0:
                 textColor = COLOR_OK;
-                fillColor = 0x1F63E0B3;
-                strokeColor = 0x8063E0B3;
+                fillColor = 526639283;
+                strokeColor = -2140938061;
                 break;
-            case PILL_ERR:
+            case 1:
                 textColor = COLOR_ERR;
-                fillColor = 0x1FFF6B6B;
-                strokeColor = 0x80FF6B6B;
+                fillColor = 536832875;
+                strokeColor = -2130744469;
                 break;
-            case PILL_WARN:
+            case 2:
                 textColor = COLOR_WARN;
-                fillColor = 0x1FF3B84B;
-                strokeColor = 0x80F3B84B;
+                fillColor = 536066123;
+                strokeColor = -2131511221;
                 break;
             default:
-                textColor = 0xFFB8C0CC;
-                fillColor = 0x14FFFFFF;
-                strokeColor = 0x33FFFFFF;
+                textColor = -4669236;
+                fillColor = 352321535;
+                strokeColor = 872415231;
                 break;
         }
         GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
+        g.setShape(0);
         g.setColor(fillColor);
-        g.setStroke(Math.max(1, dp(1)), strokeColor);
-        g.setCornerRadius(dp(9));
+        g.setStroke(Math.max(1, dp(1.0f)), strokeColor);
+        g.setCornerRadius(dp(9.0f));
         Compat.setBg(tv, g);
         tv.setTextColor(textColor);
     }
 
     private Drawable previewBoxBg(boolean translucent, int strokeColor) {
         GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(4));
-        g.setColor(translucent ? 0xCC0B0E12 : 0x00000000);
-        if (translucent) g.setStroke(Math.max(1, dp(1)), strokeColor);
+        g.setShape(0);
+        g.setCornerRadius(dp(4.0f));
+        g.setColor(translucent ? -871690734 : 0);
+        if (translucent) {
+            g.setStroke(Math.max(1, dp(1.0f)), strokeColor);
+        }
         return g;
     }
 
-    private void updatePreviews() {
-        if (tvRailUp == null) return;
-        int up = prefs.colorUp();
-        int down = prefs.colorDown();
-        int specs = prefs.specsColor();
-        tvRailUp.setTextColor(up);
-        tvRailDown.setTextColor(down);
-        tvRailSpecs1.setTextColor(specs);
-        tvRailSpecs2.setTextColor(specs);
-        tvRailSpecs3.setTextColor(specs);
-        if (tvFlowUp != null) tvFlowUp.setTextColor(up);
-        if (tvFlowDown != null) tvFlowDown.setTextColor(down);
-        if (tvSpecsPreview1 != null) tvSpecsPreview1.setTextColor(specs);
-        if (tvSpecsPreview2 != null) tvSpecsPreview2.setTextColor(specs);
-        if (tvSpecsPreview3 != null) tvSpecsPreview3.setTextColor(specs);
-        if (tvSizeValue != null) {
-            tvSizeValue.setText(getString(R.string.deck_size_fmt, prefs.textSizeSp()));
+    /* JADX INFO: Access modifiers changed from: private */
+    public void updatePreviews() {
+        if (this.tvRailUp == null) {
+            return;
         }
-        if (tvSpecsSizeValue != null) {
-            tvSpecsSizeValue.setText(getString(R.string.deck_size_fmt, prefs.specsTextSizeSp()));
+        int up = this.prefs.colorUp();
+        int down = this.prefs.colorDown();
+        int specs = this.prefs.specsColor();
+        this.tvRailUp.setTextColor(up);
+        this.tvRailDown.setTextColor(down);
+        this.tvRailSpecs1.setTextColor(specs);
+        this.tvRailSpecs2.setTextColor(specs);
+        this.tvRailSpecs3.setTextColor(specs);
+        if (this.tvFlowUp != null) {
+            this.tvFlowUp.setTextColor(up);
         }
-        boolean bg = prefs.showBackground();
-        if (previewFlowBox != null) {
-            Compat.setBg(previewFlowBox, previewBoxBg(bg, 0x55B8C9DC));
+        if (this.tvFlowDown != null) {
+            this.tvFlowDown.setTextColor(down);
         }
-        if (previewSpecsBox != null) {
-            Compat.setBg(previewSpecsBox, previewBoxBg(bg, 0x5563E0B3));
+        if (this.tvSpecsPreview1 != null) {
+            this.tvSpecsPreview1.setTextColor(specs);
+        }
+        if (this.tvSpecsPreview2 != null) {
+            this.tvSpecsPreview2.setTextColor(specs);
+        }
+        if (this.tvSpecsPreview3 != null) {
+            this.tvSpecsPreview3.setTextColor(specs);
+        }
+        if (this.tvSizeValue != null) {
+            this.tvSizeValue.setText(getString(R.string.deck_size_fmt, new Object[]{Integer.valueOf(this.prefs.textSizeSp())}));
+        }
+        if (this.tvSpecsSizeValue != null) {
+            this.tvSpecsSizeValue.setText(getString(R.string.deck_size_fmt, new Object[]{Integer.valueOf(this.prefs.specsTextSizeSp())}));
+        }
+        boolean bg = this.prefs.showBackground();
+        if (this.previewFlowBox != null) {
+            Compat.setBg(this.previewFlowBox, previewBoxBg(bg, 1438173660));
+        }
+        if (this.previewSpecsBox != null) {
+            Compat.setBg(this.previewSpecsBox, previewBoxBg(bg, 1432608947));
         }
         updateLivePreview();
     }
 
-    /** 样式页主预览：使用实时速率和原始画面快照，并按当前字段开关与显示选项即时拼装 */
-    private void updateLivePreview() {
-        String up = OverlayService.liveUpRate();
-        String down = OverlayService.liveDownRate();
-        if (tvFlowUp != null) tvFlowUp.setText("↑ " + (up != null ? up : "--"));
-        if (tvFlowDown != null) tvFlowDown.setText("↓ " + (down != null ? down : "--"));
-
-        ScreenInfoSampler.SpecsData data = ScreenInfoSampler.buildSpecs(
-                this, prefs, OverlayService.liveSpecsSnapshot());
-        if (data != null && !data.isEmpty()) {
-            setPreviewSpecLine(tvSpecsPreview1, data.line1);
-            setPreviewSpecLine(tvSpecsPreview2, data.line2);
-            setPreviewSpecLine(tvSpecsPreview3, data.line3);
-        } else {
-            if (tvSpecsPreview1 != null) {
-                tvSpecsPreview1.setVisibility(View.VISIBLE);
-                tvSpecsPreview1.setText(R.string.specs_preview_empty);
-            }
-            setPreviewSpecLine(tvSpecsPreview2, null);
-            setPreviewSpecLine(tvSpecsPreview3, null);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void updateLivePreview() {
+        if (this.tvFlowUp != null) {
+            this.tvFlowUp.setVisibility(this.prefs.showUp() ? 0 : 8);
+            this.tvFlowUp.setText("↑ " + Fmt.speedForOverlay(2411725L));
         }
+        if (this.tvFlowDown != null) {
+            this.tvFlowDown.setVisibility(this.prefs.showDown() ? 0 : 8);
+            this.tvFlowDown.setText("↓ " + Fmt.speedForOverlay(8909L));
+        }
+        ScreenInfoSampler.SpecsData data = ScreenInfoSampler.buildSpecsForPreview(this, this.prefs, previewSampleSnapshot());
+        if (data != null && !data.isEmpty()) {
+            setPreviewSpecLine(this.tvSpecsPreview1, data.line1);
+            setPreviewSpecLine(this.tvSpecsPreview2, data.line2);
+            setPreviewSpecLine(this.tvSpecsPreview3, data.line3);
+        } else {
+            if (this.tvSpecsPreview1 != null) {
+                this.tvSpecsPreview1.setVisibility(0);
+                this.tvSpecsPreview1.setText(R.string.specs_preview_empty);
+            }
+            setPreviewSpecLine(this.tvSpecsPreview2, null);
+            setPreviewSpecLine(this.tvSpecsPreview3, null);
+        }
+    }
+
+    private ScreenInfoSampler.Snapshot previewSampleSnapshot() {
+        ScreenInfoSampler.Snapshot s = new ScreenInfoSampler.Snapshot();
+        s.source = getString(R.string.specs_source_system);
+        s.mode = "SDR";
+        s.width = 3840;
+        s.height = 2160;
+        s.rateLabel = "60 fps";
+        s.totalBitrateBps = 4800000L;
+        s.videoBitrateBps = 4500000L;
+        s.audioBitrateBps = 300000L;
+        s.videoCodec = "HEVC";
+        s.bitDepth = 8;
+        s.pixelFormat = "YUV420P";
+        return s;
     }
 
     private void setPreviewSpecLine(TextView tv, ScreenInfoSampler.SpecLine line) {
-        if (tv == null) return;
-        if (line == null || line.isEmpty()) {
-            tv.setText("");
-            tv.setVisibility(View.GONE);
+        if (tv == null) {
             return;
         }
-        tv.setVisibility(View.VISIBLE);
-        tv.setText(line.plain());
+        if (line == null || line.isEmpty()) {
+            tv.setText("");
+            tv.setVisibility(8);
+        } else {
+            tv.setVisibility(0);
+            tv.setText(line.plain());
+        }
     }
 
     private void updatePositionPreview() {
-        if (stagePreview == null || previewOverlayTarget == null) return;
-        boolean specsTarget = keypadTargetsSpecs();
         float xr;
         float yr;
+        float xr2;
+        float yr2;
+        if (this.stagePreview == null || this.previewOverlayTarget == null) {
+            return;
+        }
+        boolean specsTarget = keypadTargetsSpecs();
         if (specsTarget) {
-            xr = prefs.hasSpecsPosition() ? prefs.specsPosXRatio() : 1f;
-            yr = prefs.hasSpecsPosition() ? prefs.specsPosYRatio() : 1f;
-            previewOverlayTarget.setText(R.string.keypad_target_specs);
-            previewOverlayTarget.setBackgroundResource(R.drawable.deck_bg_stage_target_mint);
-            previewOverlayTarget.setTextColor(0xFFC9FFF0);
+            xr2 = this.prefs.hasSpecsPosition() ? this.prefs.specsPosXRatio() : 1.0f;
+            yr2 = this.prefs.hasSpecsPosition() ? this.prefs.specsPosYRatio() : 1.0f;
+            this.previewOverlayTarget.setText(R.string.keypad_target_specs);
+            this.previewOverlayTarget.setBackgroundResource(R.drawable.deck_bg_stage_target_mint);
+            this.previewOverlayTarget.setTextColor(-3538960);
         } else {
-            int c = prefs.corner();
+            int c = this.prefs.corner();
             if (c < 0) {
-                xr = prefs.posXRatio() < 0 ? 1f : prefs.posXRatio();
-                yr = prefs.posYRatio() < 0 ? 1f : prefs.posYRatio();
+                xr = this.prefs.posXRatio() < 0.0f ? 1.0f : this.prefs.posXRatio();
+                yr = this.prefs.posYRatio() < 0.0f ? 1.0f : this.prefs.posYRatio();
             } else {
-                xr = (c == Prefs.CORNER_TR || c == Prefs.CORNER_BR) ? 1f : 0f;
-                yr = (c == Prefs.CORNER_BL || c == Prefs.CORNER_BR) ? 1f : 0f;
+                xr = (c == 1 || c == 2) ? 1.0f : 0.0f;
+                yr = (c == 3 || c == 2) ? 1.0f : 0.0f;
             }
-            previewOverlayTarget.setText(R.string.row_overlay_label);
-            previewOverlayTarget.setBackgroundResource(R.drawable.deck_bg_stage_target_orange);
-            previewOverlayTarget.setTextColor(0xFFFFC9B0);
+            this.previewOverlayTarget.setText(R.string.row_overlay_label);
+            this.previewOverlayTarget.setBackgroundResource(R.drawable.deck_bg_stage_target_orange);
+            this.previewOverlayTarget.setTextColor(-13904);
+            xr2 = xr;
+            yr2 = yr;
         }
-        xr = Math.max(0f, Math.min(1f, xr));
-        yr = Math.max(0f, Math.min(1f, yr));
-        if (tvPosBadge != null) {
+        float yr3 = Math.min(1.0f, xr2);
+        final float xr3 = Math.max(0.0f, yr3);
+        final float yr4 = Math.max(0.0f, Math.min(1.0f, yr2));
+        if (this.tvPosBadge != null) {
             if (specsTarget) {
-                tvPosBadge.setText(R.string.keypad_target_specs);
-            } else if (prefs.corner() < 0) {
-                tvPosBadge.setText(R.string.pos_free);
+                this.tvPosBadge.setText(R.string.keypad_target_specs);
+            } else if (this.prefs.corner() < 0) {
+                this.tvPosBadge.setText(R.string.pos_free);
             } else {
-                tvPosBadge.setText(CORNER_LABELS[prefs.corner()]);
+                this.tvPosBadge.setText(CORNER_LABELS[this.prefs.corner()]);
             }
         }
-        final float fx = xr;
-        final float fy = yr;
-        stagePreview.post(new Runnable() {
-            @Override
+        this.stagePreview.post(new Runnable() { // from class: com.tv.overlay.MainActivity.12
+            @Override // java.lang.Runnable
             public void run() {
-                int w = stagePreview.getWidth();
-                int h = stagePreview.getHeight();
-                int cw = previewOverlayTarget.getWidth();
-                int ch = previewOverlayTarget.getHeight();
-                if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return;
-                int inset = dp(14);
-                float availW = Math.max(0f, w - cw - inset * 2f);
-                float availH = Math.max(0f, h - ch - inset * 2f);
-                previewOverlayTarget.setTranslationX(inset + availW * fx);
-                previewOverlayTarget.setTranslationY(inset + availH * fy);
+                int w = MainActivity.this.stagePreview.getWidth();
+                int h = MainActivity.this.stagePreview.getHeight();
+                int cw = MainActivity.this.previewOverlayTarget.getWidth();
+                int ch = MainActivity.this.previewOverlayTarget.getHeight();
+                if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) {
+                    return;
+                }
+                int inset = MainActivity.this.dp(14.0f);
+                float availW = Math.max(0.0f, (w - cw) - (inset * 2.0f));
+                float availH = Math.max(0.0f, (h - ch) - (inset * 2.0f));
+                MainActivity.this.previewOverlayTarget.setTranslationX(inset + (xr3 * availW));
+                MainActivity.this.previewOverlayTarget.setTranslationY(inset + (yr4 * availH));
             }
         });
     }
@@ -1375,61 +1736,52 @@ public class MainActivity extends Activity {
         return getString(granted ? R.string.status_granted : R.string.status_denied);
     }
 
-    /** 只刷新底部说明文字，微调连发时不重建色板，避免卡顿 */
     private void updateHint() {
-        tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
-        String posText = prefs.corner() < 0
-                ? getString(R.string.pos_free)
-                : getString(CORNER_LABELS[prefs.corner()]);
-        String keepHint = RevivalSetup.supportsKeepAlive()
-                ? getString(R.string.hint_accessibility, getPackageName())
-                    + "\n\n" + getString(R.string.hint_keepalive, getPackageName(),
-                            getPackageName() + "/" + RevivalSetup.NOTIFY_SERVICE_CLASS)
-                : getString(R.string.hint_legacy_no_keepalive);
-        tvHint.setText(adbHint() + "\n\n"
-                + getString(R.string.hint_pos_fmt, posText, prefs.textSizeSp(),
-                        prefs.specsTextSizeSp()) + "\n"
-                + getString(R.string.hint_move) + "\n\n"
-                + getString(R.string.hint_no_focus) + "\n"
-                + getString(R.string.hint_font) + "\n\n"
-                + getString(R.string.hint_specs) + "\n\n"
-                + keepHint);
-    }
-
-    // ------------------------------------------------------------ 系统级采集（v1.04）
-
-    private final Runnable systemTick = new Runnable() {
-        @Override
-        public void run() {
-            if (!resumed) return;
-            updateLivePreview();
-            updateSystemUi();
-            handler.postDelayed(this, 1000L);
+        String posText;
+        String keepHint;
+        this.tvHint.setTextSize(2, 8.5f);
+        if (this.prefs.corner() < 0) {
+            posText = getString(R.string.pos_free);
+        } else {
+            posText = getString(CORNER_LABELS[this.prefs.corner()]);
         }
-    };
+        if (RevivalSetup.supportsKeepAlive()) {
+            keepHint = getString(R.string.hint_accessibility, new Object[]{getPackageName()}) + "\n\n" + getString(R.string.hint_keepalive, new Object[]{getPackageName(), getPackageName() + "/com.tv.overlay.OverlayNotificationListenerService"});
+        } else {
+            keepHint = getString(R.string.hint_legacy_no_keepalive);
+        }
+        this.tvHint.setText(adbHint() + "\n\n" + getString(R.string.hint_pos_fmt, new Object[]{posText, Integer.valueOf(this.prefs.textSizeSp()), Integer.valueOf(this.prefs.specsTextSizeSp())}) + "\n" + getString(R.string.hint_move) + "\n\n" + getString(R.string.hint_no_focus) + "\n" + getString(R.string.hint_font) + "\n\n" + getString(R.string.hint_specs) + "\n\n" + keepHint);
+    }
 
     private void requestSpecsUi() {
         try {
             OverlayService.requestSpecsRefresh();
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
-        handler.postDelayed(new Runnable() {
-            @Override
+        this.handler.postDelayed(new Runnable() { // from class: com.tv.overlay.MainActivity.14
+            @Override // java.lang.Runnable
             public void run() {
-                if (resumed) updateLivePreview();
+                if (MainActivity.this.resumed) {
+                    MainActivity.this.updateLivePreview();
+                }
             }
         }, 260L);
     }
 
     private void onSpecsClicked() {
-        if (prefs.showSpecs()) {
-            prefs.setShowSpecs(false);
-            prefs.setSystemCapture(false);
-            prefs.setRootMode(false);
-            prefs.setPendingSpecsEnable(false);
-            prefs.setKeypadTarget(Prefs.KEYPAD_TARGET_MAIN);
+        if (this.prefs.showSpecs()) {
+            cancelSpecsCheck();
+            int lastRoute = this.prefs.rootMode() ? 1 : (this.prefs.systemCapture() ? 2 : 0);
+            if (lastRoute != 0) {
+                this.prefs.setSpecsLastRoute(lastRoute);
+            }
+            this.prefs.setShowSpecs(false);
+            this.prefs.setSystemCapture(false);
+            this.prefs.setRootMode(false);
+            this.prefs.setPendingSpecsEnable(false);
+            this.prefs.setKeypadTarget(0);
             toast(R.string.toast_specs_off);
-            if (prefs.enabled()) {
+            if (this.prefs.enabled()) {
                 requestSpecsUi();
             } else {
                 OverlayService.stop(this);
@@ -1442,132 +1794,178 @@ public class MainActivity extends Activity {
             openOverlaySettings();
             return;
         }
-        if (specsCheckRunning) return;
-        specsCheckRunning = true;
-        toast(R.string.toast_specs_checking_root);
-        new Thread(new Runnable() {
-            @Override
+        if (this.specsCheckRunning) {
+            cancelSpecsCheck();
+            toast(R.string.toast_specs_check_cancelled);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 24 && this.prefs.specsLastRoute() == 2
+                && ShizukuController.status(this) == 3) {
+            enableSpecsWithRoute(false, true);
+            return;
+        }
+        final int seq = ++this.specsCheckSeq;
+        final AtomicBoolean cancel = new AtomicBoolean(false);
+        this.specsCheckCancel = cancel;
+        this.specsCheckRunning = true;
+        final Runnable hint = new Runnable() {
+            @Override // java.lang.Runnable
             public void run() {
-                final boolean rootOk = RootCaptureProbe.checkRootAvailable();
-                runOnUiThread(new Runnable() {
-                    @Override
+                MainActivity.this.specsCheckHintTask = null;
+                if (seq == MainActivity.this.specsCheckSeq && MainActivity.this.specsCheckRunning && !MainActivity.this.prefs.showSpecs()) {
+                    MainActivity.this.toast(R.string.toast_specs_checking_root);
+                }
+            }
+        };
+        this.specsCheckHintTask = hint;
+        this.handler.postDelayed(hint, 450L);
+        Thread t = new Thread(new Runnable() { // from class: com.tv.overlay.MainActivity.15
+            @Override // java.lang.Runnable
+            public void run() {
+                final boolean rootOk = RootCaptureProbe.checkRootAvailable(cancel);
+                MainActivity.this.runOnUiThread(new Runnable() { // from class: com.tv.overlay.MainActivity.15.1
+                    @Override // java.lang.Runnable
                     public void run() {
-                        specsCheckRunning = false;
-                        if (prefs.showSpecs()) {
-                            updateUi();
+                        if (seq != MainActivity.this.specsCheckSeq) {
+                            return;
+                        }
+                        MainActivity.this.clearSpecsCheckHint();
+                        MainActivity.this.specsCheckRunning = false;
+                        MainActivity.this.specsCheckThread = null;
+                        if (MainActivity.this.prefs.showSpecs()) {
+                            MainActivity.this.updateUi();
                             return;
                         }
                         if (rootOk) {
-                            prefs.setShowSpecs(true);
-                            prefs.setSystemCapture(false);
-                            prefs.setRootMode(true);
-                            prefs.setPendingSpecsEnable(false);
-                            startOrRefreshOverlay();
-                            toast(R.string.toast_specs_on_root);
-                            updateUi();
+                            MainActivity.this.enableSpecsWithRoute(true, false);
                             return;
                         }
-                        int st = Build.VERSION.SDK_INT >= 24
-                                ? ShizukuController.status(MainActivity.this)
-                                : ShizukuController.STATUS_UNSUPPORTED;
-                        if (st == ShizukuController.STATUS_GRANTED) {
-                            prefs.setShowSpecs(true);
-                            prefs.setSystemCapture(true);
-                            prefs.setRootMode(false);
-                            prefs.setPendingSpecsEnable(false);
-                            startOrRefreshOverlay();
-                            toast(R.string.toast_specs_on_shizuku);
-                            updateUi();
-                            return;
+                        int st = Build.VERSION.SDK_INT >= 24 ? ShizukuController.status(MainActivity.this) : 0;
+                        if (st == 3) {
+                            MainActivity.this.enableSpecsWithRoute(false, true);
+                        } else {
+                            MainActivity.this.enableSpecsWithRoute(false, false);
                         }
-                        // 没有 Shizuku / root 也允许开启：先用系统公开的显示输出信息（来源、模式、分辨率、刷新率）；
-                        // 之后可用 Shizuku 授权或 root 升级为系统画面采集。
-                        prefs.setShowSpecs(true);
-                        prefs.setSystemCapture(false);
-                        prefs.setRootMode(false);
-                        prefs.setPendingSpecsEnable(Build.VERSION.SDK_INT >= 24);
-                        startOrRefreshOverlay();
-                        toast(R.string.toast_specs_on_display);
-                        updateUi();
                     }
                 });
             }
-        }, "tvto-specs-enable").start();
+        }, "tvto-specs-enable");
+        this.specsCheckThread = t;
+        t.start();
     }
 
-    private void updateSystemUi() {
-        if (tvSystemStatus == null) return;
-        boolean specs = prefs.showSpecs();
-        boolean root = prefs.rootMode();
-        boolean sys = prefs.systemCapture();
+    private void clearSpecsCheckHint() {
+        Runnable r = this.specsCheckHintTask;
+        this.specsCheckHintTask = null;
+        if (r != null) {
+            this.handler.removeCallbacks(r);
+        }
+    }
+
+    private void cancelSpecsCheck() {
+        this.specsCheckSeq++;
+        clearSpecsCheckHint();
+        AtomicBoolean cancel = this.specsCheckCancel;
+        if (cancel != null) {
+            cancel.set(true);
+        }
+        Thread t = this.specsCheckThread;
+        if (t != null) {
+            t.interrupt();
+            this.specsCheckThread = null;
+        }
+        this.specsCheckRunning = false;
+    }
+
+    private void enableSpecsWithRoute(boolean root, boolean shizuku) {
+        this.prefs.setSpecsLastRoute(root ? 1 : (shizuku ? 2 : 0));
+        this.prefs.setShowSpecs(true);
+        this.prefs.setSystemCapture(shizuku);
+        this.prefs.setRootMode(root);
+        this.prefs.setPendingSpecsEnable(!root && !shizuku && Build.VERSION.SDK_INT >= 24);
+        startOrRefreshOverlay();
+        toast(root ? R.string.toast_specs_on_root : shizuku ? R.string.toast_specs_on_shizuku : R.string.toast_specs_on_display);
+        updateUi();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void updateSystemUi() {
+        boolean granted;
+        int st;
+        String route;
+        char c;
+        int i;
+        if (this.tvSystemStatus == null) {
+            return;
+        }
+        boolean specs = this.prefs.showSpecs();
+        boolean root = this.prefs.rootMode();
+        boolean sys = this.prefs.systemCapture();
         boolean rootActive = specs && root;
         boolean shizukuActive = specs && !root && sys;
-
-        int st = ShizukuController.STATUS_UNSUPPORTED;
-        boolean granted = false;
-        if (Build.VERSION.SDK_INT >= 24) {
-            st = ShizukuController.status(this);
-            granted = st == ShizukuController.STATUS_GRANTED;
+        if (Build.VERSION.SDK_INT < 24) {
+            granted = false;
+            st = 0;
+        } else {
+            int st2 = ShizukuController.status(this);
+            granted = st2 == 3;
+            st = st2;
         }
-
-        String route;
         if (!specs) {
             route = getString(R.string.specs_route_off);
         } else if (root) {
             route = getString(R.string.specs_route_root);
-        } else if (sys) {
-            route = getString(R.string.specs_route_shizuku);
         } else {
-            route = getString(R.string.specs_route_display);
+            route = sys ? getString(R.string.specs_route_shizuku) : getString(R.string.specs_route_display);
         }
-        StringBuilder text = new StringBuilder(getString(R.string.specs_status_fmt, route));
-        if (Build.VERSION.SDK_INT >= 24) {
-            text.append('\n').append(getString(R.string.system_status_fmt,
-                    SystemDiagnostics.statusName(st),
-                    getString(sys ? R.string.status_on : R.string.status_off)));
-        } else {
+        StringBuilder text = new StringBuilder(getString(R.string.specs_status_fmt, new Object[]{route}));
+        if (Build.VERSION.SDK_INT < 24) {
+            c = '\n';
             text.append('\n').append(getString(R.string.system_unsupported));
+        } else {
+            text.append('\n').append(getString(R.string.system_status_fmt, new Object[]{SystemDiagnostics.statusName(st), getString(sys ? R.string.status_on : R.string.status_off)}));
+            c = '\n';
         }
         if (rootActive) {
-            text.append('\n').append(getString(R.string.system_root_probe_fmt,
-                    RootCaptureProbe.lastStatusText()));
+            text.append(c).append(getString(R.string.system_root_probe_fmt, new Object[]{RootCaptureProbe.lastStatusText()}));
             try {
-                text.append('\n').append(getString(R.string.system_screen_probe_fmt,
-                        SystemCaptureProbe.lastStatusText()));
-            } catch (Throwable ignored) {
+                text.append(c).append(getString(R.string.system_screen_probe_fmt, new Object[]{SystemCaptureProbe.lastStatusText()}));
+            } catch (Throwable th) {
             }
         } else if (shizukuActive) {
             if (granted) {
                 try {
-                    text.append('\n').append(getString(R.string.system_probe_fmt,
-                            SystemCaptureProbe.lastStatusText()));
-                } catch (Throwable ignored) {
+                    text.append('\n').append(getString(R.string.system_probe_fmt, new Object[]{SystemCaptureProbe.lastStatusText()}));
+                } catch (Throwable th2) {
                 }
                 text.append('\n').append(getString(R.string.specs_shizuku_partial_hint));
             } else {
-                text.append('\n').append(getString(st == ShizukuController.STATUS_NOT_GRANTED
-                        ? R.string.system_wait_permission : R.string.system_wait_shizuku));
+                text.append('\n').append(getString(st == 2 ? R.string.system_wait_permission : R.string.system_wait_shizuku));
             }
         } else if (specs && !root) {
             text.append('\n').append(getString(R.string.specs_display_mode_hint));
-            if (prefs.pendingSpecsEnable()) {
+            if (this.prefs.pendingSpecsEnable()) {
                 text.append('\n').append(getString(R.string.specs_pending_hint));
             }
         }
-        tvSystemStatus.setText(text.toString());
+        this.tvSystemStatus.setText(text.toString());
         if (rootActive || (shizukuActive && granted)) {
-            tvSystemStatus.setTextColor(COLOR_OK);
-        } else if (specs || prefs.pendingSpecsEnable()) {
-            tvSystemStatus.setTextColor(COLOR_WARN);
+            this.tvSystemStatus.setTextColor(COLOR_OK);
+        } else if (specs || this.prefs.pendingSpecsEnable()) {
+            this.tvSystemStatus.setTextColor(COLOR_WARN);
         } else {
-            tvSystemStatus.setTextColor(COLOR_MUTED);
+            this.tvSystemStatus.setTextColor(COLOR_MUTED);
         }
-        if (btnShizukuAuth != null) {
+        if (this.btnShizukuAuth != null) {
             boolean supported = Build.VERSION.SDK_INT >= 24;
-            btnShizukuAuth.setEnabled(supported);
-            btnShizukuAuth.setText(granted
-                    ? R.string.btn_shizuku_granted
-                    : (supported ? R.string.btn_shizuku_auth : R.string.btn_shizuku_unsupported));
+            this.btnShizukuAuth.setEnabled(supported);
+            Button button = this.btnShizukuAuth;
+            if (granted) {
+                i = R.string.btn_shizuku_granted;
+            } else {
+                i = supported ? R.string.btn_shizuku_auth : R.string.btn_shizuku_unsupported;
+            }
+            button.setText(i);
         }
     }
 
@@ -1577,141 +1975,136 @@ public class MainActivity extends Activity {
             return;
         }
         int st = ShizukuController.status(this);
-        if (st == ShizukuController.STATUS_GRANTED) {
+        if (st == 3) {
             toast(R.string.toast_shizuku_granted);
             updateSystemUi();
-            return;
+        } else {
+            if (st == 1) {
+                openShizukuGuide();
+                return;
+            }
+            boolean requested = ShizukuController.requestPermission(this);
+            toast(requested ? R.string.toast_shizuku_request_permission : R.string.toast_shizuku_request_failed);
+            updateSystemUi();
         }
-        if (st == ShizukuController.STATUS_NOT_RUNNING) {
-            openShizukuGuide();
-            return;
-        }
-        boolean requested = ShizukuController.requestPermission(this);
-        toast(requested ? R.string.toast_shizuku_request_permission
-                : R.string.toast_shizuku_request_failed);
-        updateSystemUi();
     }
 
     private void openShizukuGuide() {
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle(R.string.shizuku_guide_title);
         b.setMessage(R.string.shizuku_guide_msg);
-        b.setPositiveButton(R.string.shizuku_guide_open, (dialog, which) -> {
-            try {
-                Intent launch = getPackageManager()
-                        .getLaunchIntentForPackage("moe.shizuku.privileged.api");
-                if (launch != null) {
-                    startActivity(launch);
-                } else {
-                    startActivity(new Intent(Intent.ACTION_VIEW,
-                            Uri.parse("https://shizuku.rikka.app/guide/setup/")));
-                }
-            } catch (Throwable t) {
-                toast(R.string.toast_no_settings_page);
+        b.setPositiveButton(R.string.shizuku_guide_open, new DialogInterface.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda22
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.lambda$openShizukuGuide$36(dialogInterface, i);
             }
         });
-        b.setNegativeButton(R.string.btn_cancel, null);
+        b.setNegativeButton(R.string.btn_cancel, (DialogInterface.OnClickListener) null);
         b.show();
     }
 
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$openShizukuGuide$36(DialogInterface dialog, int which) {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(ShizukuProvider.MANAGER_APPLICATION_ID);
+            if (launch != null) {
+                startActivity(launch);
+            } else {
+                startActivity(new Intent("android.intent.action.VIEW", Uri.parse("https://shizuku.rikka.app/guide/setup/")));
+            }
+        } catch (Throwable th) {
+            toast(R.string.toast_no_settings_page);
+        }
+    }
+
     private void runSystemDiagnostics() {
-        if (diagRunning) return;
-        diagRunning = true;
-        if (btnSystemDiag != null) btnSystemDiag.setEnabled(false);
+        if (this.diagRunning) {
+            return;
+        }
+        this.diagRunning = true;
+        if (this.btnSystemDiag != null) {
+            this.btnSystemDiag.setEnabled(false);
+        }
         toast(R.string.toast_system_diag_running);
-        new Thread(new Runnable() {
-            @Override
+        new Thread(new Runnable() { // from class: com.tv.overlay.MainActivity.16
+            @Override // java.lang.Runnable
             public void run() {
-                final SystemDiagnostics.Report report;
                 try {
-                    report = SystemDiagnostics.run(MainActivity.this);
-                } catch (Throwable t) {
-                    runOnUiThread(new Runnable() {
-                        @Override
+                    final SystemDiagnostics.Report report = SystemDiagnostics.run(MainActivity.this);
+                    MainActivity.this.runOnUiThread(new Runnable() { // from class: com.tv.overlay.MainActivity.16.2
+                        @Override // java.lang.Runnable
                         public void run() {
-                            diagRunning = false;
-                            if (btnSystemDiag != null) btnSystemDiag.setEnabled(true);
-                            toast(R.string.toast_system_diag_failed);
+                            MainActivity.this.diagRunning = false;
+                            if (MainActivity.this.btnSystemDiag != null) {
+                                MainActivity.this.btnSystemDiag.setEnabled(true);
+                            }
+                            MainActivity.this.showDiagnostics(report);
                         }
                     });
-                    return;
+                } catch (Throwable th) {
+                    MainActivity.this.runOnUiThread(new Runnable() { // from class: com.tv.overlay.MainActivity.16.1
+                        @Override // java.lang.Runnable
+                        public void run() {
+                            MainActivity.this.diagRunning = false;
+                            if (MainActivity.this.btnSystemDiag != null) {
+                                MainActivity.this.btnSystemDiag.setEnabled(true);
+                            }
+                            MainActivity.this.toast(R.string.toast_system_diag_failed);
+                        }
+                    });
                 }
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        diagRunning = false;
-                        if (btnSystemDiag != null) btnSystemDiag.setEnabled(true);
-                        showDiagnostics(report);
-                    }
-                });
             }
         }, "tvto-diag").start();
     }
 
-    private void showDiagnostics(final SystemDiagnostics.Report report) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void showDiagnostics(final SystemDiagnostics.Report report) {
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle(R.string.system_diag_title);
         b.setMessage(report.summary);
-        b.setPositiveButton(R.string.system_diag_copy, (dialog, which) -> {
-            try {
-                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("tvto-diag", report.summary));
-                    toast(R.string.toast_system_diag_copied);
-                }
-            } catch (Throwable ignored) {
+        b.setPositiveButton(R.string.system_diag_copy, new DialogInterface.OnClickListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda11
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.lambda$showDiagnostics$37(report, dialogInterface, i);
             }
         });
-        b.setNegativeButton(R.string.dialog_close, null);
+        b.setNegativeButton(R.string.dialog_close, (DialogInterface.OnClickListener) null);
         b.show();
     }
 
-    // ------------------------------------------------------------ 颜色色板
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ void lambda$showDiagnostics$37(SystemDiagnostics.Report report, DialogInterface dialog, int which) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService("clipboard");
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("tvto-diag", report.summary));
+                toast(R.string.toast_system_diag_copied);
+            }
+        } catch (Throwable th) {
+        }
+    }
 
-    /**
-     * 遥控器焦点图：为关键控件补上显式四向焦点，避免系统默认焦点搜索跳到
-     * 顶部总开关或侧栏别的页签；色板、键盘内部保持网格/行内循环。
-     */
     private void wireFocusGraph() {
-        // 顶部两个总开关
         wireFocus(R.id.btn_toggle, -1, 0, 0, R.id.btn_toggle_specs);
         wireFocus(R.id.btn_toggle_specs, -1, 0, R.id.btn_toggle, -1);
-
-        // 01 权限与保活
         if (RevivalSetup.supportsKeepAlive()) {
-            wireFocus(R.id.btn_grant_overlay, R.id.btn_toggle, R.id.btn_autostart,
-                    R.id.tab_perms, R.id.btn_grant_usage);
-            wireFocus(R.id.btn_grant_usage, R.id.btn_toggle, R.id.btn_autostart,
-                    R.id.btn_grant_overlay, R.id.btn_grant_accessibility);
-            wireFocus(R.id.btn_grant_accessibility, R.id.btn_toggle, R.id.btn_shizuku_auth,
-                    R.id.btn_grant_usage, R.id.btn_grant_notify);
-            wireFocus(R.id.btn_grant_notify, R.id.btn_toggle, R.id.btn_system_diag,
-                    R.id.btn_grant_accessibility, -1);
-            wireFocus(R.id.btn_autostart, R.id.btn_grant_overlay, R.id.btn_shizuku_auth,
-                    R.id.tab_perms, R.id.btn_shizuku_auth);
-            wireFocus(R.id.btn_shizuku_auth, R.id.btn_grant_accessibility, -1,
-                    R.id.btn_autostart, R.id.btn_system_diag);
-            wireFocus(R.id.btn_system_diag, R.id.btn_grant_notify, -1,
-                    R.id.btn_shizuku_auth, -1);
+            wireFocus(R.id.btn_grant_overlay, R.id.btn_toggle, R.id.btn_autostart, R.id.tab_perms, R.id.btn_grant_usage);
+            wireFocus(R.id.btn_grant_usage, R.id.btn_toggle, R.id.btn_autostart, R.id.btn_grant_overlay, R.id.btn_grant_accessibility);
+            wireFocus(R.id.btn_grant_accessibility, R.id.btn_toggle, R.id.btn_shizuku_auth, R.id.btn_grant_usage, R.id.btn_grant_notify);
+            wireFocus(R.id.btn_grant_notify, R.id.btn_toggle, R.id.btn_system_diag, R.id.btn_grant_accessibility, -1);
+            wireFocus(R.id.btn_autostart, R.id.btn_grant_overlay, R.id.btn_shizuku_auth, R.id.tab_perms, R.id.btn_shizuku_auth);
+            wireFocus(R.id.btn_shizuku_auth, R.id.btn_grant_accessibility, -1, R.id.btn_autostart, R.id.btn_system_diag);
+            wireFocus(R.id.btn_system_diag, R.id.btn_grant_notify, -1, R.id.btn_shizuku_auth, -1);
         } else {
-            // Android 4.0~5.1：没有无障碍与通知使用权卡片，权限页第一排只有悬浮窗、流量统计两项
-            wireFocus(R.id.btn_grant_overlay, R.id.btn_toggle, R.id.btn_autostart,
-                    R.id.tab_perms, R.id.btn_grant_usage);
-            wireFocus(R.id.btn_grant_usage, R.id.btn_toggle, R.id.btn_autostart,
-                    R.id.btn_grant_overlay, -1);
-            wireFocus(R.id.btn_autostart, R.id.btn_grant_overlay, R.id.btn_shizuku_auth,
-                    R.id.tab_perms, R.id.btn_shizuku_auth);
-            wireFocus(R.id.btn_shizuku_auth, R.id.btn_grant_usage, -1,
-                    R.id.btn_autostart, R.id.btn_system_diag);
-            wireFocus(R.id.btn_system_diag, R.id.btn_grant_usage, -1,
-                    R.id.btn_shizuku_auth, -1);
+            wireFocus(R.id.btn_grant_overlay, R.id.btn_toggle, R.id.btn_autostart, R.id.tab_perms, R.id.btn_grant_usage);
+            wireFocus(R.id.btn_grant_usage, R.id.btn_toggle, R.id.btn_autostart, R.id.btn_grant_overlay, -1);
+            wireFocus(R.id.btn_autostart, R.id.btn_grant_overlay, R.id.btn_shizuku_auth, R.id.tab_perms, R.id.btn_shizuku_auth);
+            wireFocus(R.id.btn_shizuku_auth, R.id.btn_grant_usage, -1, R.id.btn_autostart, R.id.btn_system_diag);
+            wireFocus(R.id.btn_system_diag, R.id.btn_grant_usage, -1, R.id.btn_shizuku_auth, -1);
         }
-
-        // 02 布局：右列卡片 + 左侧米字键盘
         wireFocus(R.id.btn_lock, R.id.btn_toggle, R.id.btn_specs_layout, R.id.tab_layout, -1);
         wireFocus(R.id.btn_specs_layout, R.id.btn_lock, R.id.btn_usage, R.id.btn_ne, -1);
         wireFocus(R.id.btn_usage, R.id.btn_specs_layout, -1, R.id.btn_right, -1);
-
         wireFocus(R.id.btn_nw, R.id.btn_lock, R.id.btn_left, R.id.tab_layout, R.id.btn_up);
         wireFocus(R.id.btn_up, R.id.btn_lock, R.id.btn_center, R.id.btn_nw, R.id.btn_ne);
         wireFocus(R.id.btn_ne, R.id.btn_lock, R.id.btn_right, R.id.btn_up, R.id.btn_specs_layout);
@@ -1723,22 +2116,14 @@ public class MainActivity extends Activity {
         wireFocus(R.id.btn_se, R.id.btn_right, -1, R.id.btn_down, -1);
         wireFocus(R.id.btn_keypad_target, R.id.btn_down, R.id.btn_step, R.id.tab_layout, -1);
         wireFocus(R.id.btn_step, R.id.btn_keypad_target, -1, R.id.tab_layout, -1);
-
-        // 03 样式与画面：左列流量、右列画面信息
         wireFocus(R.id.btn_bg, R.id.btn_toggle, 0, R.id.tab_style, R.id.btn_size_minus);
         wireFocus(R.id.btn_size_minus, R.id.btn_toggle, -1, R.id.btn_bg, R.id.btn_size_plus);
-        wireFocus(R.id.btn_size_plus, R.id.btn_toggle, -1, R.id.btn_size_minus,
-                R.id.btn_spec_values_only);
-
-        wireFocus(R.id.btn_spec_values_only, R.id.btn_toggle_specs, R.id.btn_specs_size_minus,
-                R.id.btn_size_plus, R.id.btn_spec_hide_empty);
-        wireFocus(R.id.btn_spec_hide_empty, R.id.btn_toggle_specs, R.id.btn_specs_size_plus,
-                R.id.btn_spec_values_only, -1);
-        wireFocus(R.id.btn_specs_size_minus, R.id.btn_spec_values_only, 0,
-                R.id.btn_size_plus, R.id.btn_specs_size_plus);
-        wireFocus(R.id.btn_specs_size_plus, R.id.btn_spec_hide_empty, 0,
-                R.id.btn_specs_size_minus, -1);
-
+        wireFocus(R.id.btn_size_plus, R.id.btn_toggle, -1, R.id.btn_size_minus, R.id.btn_spec_values_only);
+        wireFocus(R.id.btn_spec_values_only, R.id.btn_toggle_specs, R.id.btn_net_estimate, R.id.btn_size_plus, R.id.btn_spec_hide_empty);
+        wireFocus(R.id.btn_spec_hide_empty, R.id.btn_toggle_specs, R.id.btn_net_estimate, R.id.btn_spec_values_only, -1);
+        wireFocus(R.id.btn_net_estimate, R.id.btn_spec_values_only, R.id.btn_specs_size_minus, -1, -1);
+        wireFocus(R.id.btn_specs_size_minus, R.id.btn_net_estimate, 0, R.id.btn_size_plus, R.id.btn_specs_size_plus);
+        wireFocus(R.id.btn_specs_size_plus, R.id.btn_net_estimate, 0, R.id.btn_specs_size_minus, -1);
         wireFocus(R.id.btn_spec_source, 0, R.id.btn_spec_video, R.id.tab_style, R.id.btn_spec_mode);
         wireFocus(R.id.btn_spec_mode, 0, R.id.btn_spec_audio, R.id.btn_spec_source, R.id.btn_spec_res);
         wireFocus(R.id.btn_spec_res, 0, R.id.btn_spec_decoder, R.id.btn_spec_mode, R.id.btn_spec_fps);
@@ -1749,24 +2134,20 @@ public class MainActivity extends Activity {
         wireFocus(R.id.btn_spec_decoder, R.id.btn_spec_res, -1, R.id.btn_spec_audio, R.id.btn_spec_depth);
         wireFocus(R.id.btn_spec_depth, R.id.btn_spec_fps, -1, R.id.btn_spec_decoder, R.id.btn_spec_pixfmt);
         wireFocus(R.id.btn_spec_pixfmt, R.id.btn_spec_total, -1, R.id.btn_spec_depth, -1);
-
-        // 04 更新与关于
         wireFocus(R.id.btn_update, R.id.btn_toggle, -1, R.id.tab_about, R.id.btn_github);
         wireFocus(R.id.btn_github, R.id.btn_update, R.id.help_scroll, R.id.btn_update, R.id.help_scroll);
         wireFocus(R.id.help_scroll, -1, -1, R.id.btn_github, -1);
-
         wirePaletteEntryKeys();
     }
 
-    /** 色板与前排控件之间的上下入口（色板行内部由 buildPalette 处理） */
     private void wirePaletteEntryKeys() {
         View bg = findViewById(R.id.btn_bg);
         if (bg != null) {
-            bg.setOnKeyListener((v, keyCode, event) -> {
-                if (event.getAction() != KeyEvent.ACTION_DOWN
-                        || keyCode != KeyEvent.KEYCODE_DPAD_DOWN) return false;
-                focusPaletteDot(R.id.palette_down, 0);
-                return true;
+            bg.setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda32
+                @Override // android.view.View.OnKeyListener
+                public final boolean onKey(View view, int i, KeyEvent keyEvent) {
+                    return MainActivity.this.lambda$wirePaletteEntryKeys$38(view, i, keyEvent);
+                }
             });
         }
         wireSpecSizeDown(R.id.btn_specs_size_minus, 0);
@@ -1776,198 +2157,268 @@ public class MainActivity extends Activity {
         wireChipUp(R.id.btn_spec_res, 3);
         wireChipUp(R.id.btn_spec_fps, 6);
         wireChipUp(R.id.btn_spec_total, 7);
-
         View help = findViewById(R.id.help_scroll);
         if (help != null) {
-            help.setOnKeyListener((v, keyCode, event) -> {
-                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    ((ScrollView) v).smoothScrollBy(0, dp(56));
-                    return true;
+            help.setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda34
+                @Override // android.view.View.OnKeyListener
+                public final boolean onKey(View view, int i, KeyEvent keyEvent) {
+                    return MainActivity.this.lambda$wirePaletteEntryKeys$39(view, i, keyEvent);
                 }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    ((ScrollView) v).smoothScrollBy(0, -dp(56));
-                    return true;
-                }
-                return false;
             });
         }
     }
 
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$wirePaletteEntryKeys$38(View v, int keyCode, KeyEvent event) {
+        if (event.getAction() != 0 || keyCode != 20) {
+            return false;
+        }
+        focusPaletteDot(R.id.palette_down, 0);
+        return true;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$wirePaletteEntryKeys$39(View v, int keyCode, KeyEvent event) {
+        if (event.getAction() != 0) {
+            return false;
+        }
+        if (keyCode == 20) {
+            ((ScrollView) v).smoothScrollBy(0, dp(56.0f));
+            return true;
+        }
+        if (keyCode != 19) {
+            return false;
+        }
+        ((ScrollView) v).smoothScrollBy(0, -dp(56.0f));
+        return true;
+    }
+
     private void wireSpecSizeDown(int viewId, final int dotIdx) {
         View v = findViewById(viewId);
-        if (v == null) return;
-        v.setOnKeyListener((view, keyCode, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                focusPaletteDot(R.id.palette_specs, dotIdx);
-                return true;
+        if (v == null) {
+            return;
+        }
+        v.setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda36
+            @Override // android.view.View.OnKeyListener
+            public final boolean onKey(View view, int i, KeyEvent keyEvent) {
+                return MainActivity.this.lambda$wireSpecSizeDown$40(dotIdx, view, i, keyEvent);
             }
-            return false;
         });
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$wireSpecSizeDown$40(int dotIdx, View view, int keyCode, KeyEvent event) {
+        if (event.getAction() == 0 && keyCode == 20) {
+            focusPaletteDot(R.id.palette_specs, dotIdx);
+            return true;
+        }
+        return false;
     }
 
     private void wireChipUp(int viewId, final int dotIdx) {
         View v = findViewById(viewId);
-        if (v == null) return;
-        v.setOnKeyListener((view, keyCode, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                focusPaletteDot(R.id.palette_specs, dotIdx);
-                return true;
+        if (v == null) {
+            return;
+        }
+        v.setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda37
+            @Override // android.view.View.OnKeyListener
+            public final boolean onKey(View view, int i, KeyEvent keyEvent) {
+                return MainActivity.this.lambda$wireChipUp$41(dotIdx, view, i, keyEvent);
             }
-            return false;
         });
     }
 
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$wireChipUp$41(int dotIdx, View view, int keyCode, KeyEvent event) {
+        if (event.getAction() == 0 && keyCode == 19) {
+            focusPaletteDot(R.id.palette_specs, dotIdx);
+            return true;
+        }
+        return false;
+    }
+
     private void focusPaletteDot(int rowId, int index) {
-        LinearLayout row = findViewById(rowId);
-        if (row == null || row.getChildCount() == 0) return;
-        if (index < 0) index = 0;
-        if (index >= row.getChildCount()) index = row.getChildCount() - 1;
+        LinearLayout row = (LinearLayout) findViewById(rowId);
+        if (row == null || row.getChildCount() == 0) {
+            return;
+        }
+        if (index < 0) {
+            index = 0;
+        }
+        if (index >= row.getChildCount()) {
+            index = row.getChildCount() - 1;
+        }
         row.getChildAt(index).requestFocus();
     }
 
     private void wireFocus(int id, int up, int down, int left, int right) {
         View v = findViewById(id);
-        if (v == null) return;
-        if (up != 0) v.setNextFocusUpId(up < 0 ? id : up);
-        if (down != 0) v.setNextFocusDownId(down < 0 ? id : down);
-        if (left != 0) v.setNextFocusLeftId(left < 0 ? id : left);
-        if (right != 0) v.setNextFocusRightId(right < 0 ? id : right);
+        if (v == null) {
+            return;
+        }
+        if (up != 0) {
+            v.setNextFocusUpId(up < 0 ? id : up);
+        }
+        if (down != 0) {
+            v.setNextFocusDownId(down < 0 ? id : down);
+        }
+        if (left != 0) {
+            v.setNextFocusLeftId(left < 0 ? id : left);
+        }
+        if (right != 0) {
+            v.setNextFocusRightId(right < 0 ? id : right);
+        }
     }
 
-    private void buildPalette(LinearLayout row, final int target) {
+    private void buildPalette(final LinearLayout row, final int target) {
+        int selected;
         row.removeAllViews();
-        final int selected = target == PALETTE_DOWN ? prefs.colorDown()
-                : target == PALETTE_UP ? prefs.colorUp() : prefs.specsColor();
-        int size = dp(17);
-        for (final int color : PALETTE) {
+        if (target == 0) {
+            selected = this.prefs.colorDown();
+        } else {
+            Prefs prefs = this.prefs;
+            selected = target == 1 ? prefs.colorUp() : prefs.specsColor();
+        }
+        int size = dp(17.0f);
+        int[] iArr = PALETTE;
+        int length = iArr.length;
+        for (int i = 0; i < length; i++) {
+            final int color = iArr[i];
             View dot = new View(this);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
-            lp.rightMargin = dp(5);
+            lp.rightMargin = dp(5.0f);
             dot.setLayoutParams(lp);
-            dot.setTag(color);
+            dot.setTag(Integer.valueOf(color));
             dot.setFocusable(true);
             dot.setClickable(true);
             Compat.setBg(dot, dotBackground(color, color == selected));
-            dot.setOnClickListener(new View.OnClickListener() {
-                @Override
+            dot.setOnClickListener(new View.OnClickListener() { // from class: com.tv.overlay.MainActivity.17
+                @Override // android.view.View.OnClickListener
                 public void onClick(View v) {
-                    if (target == PALETTE_DOWN) {
-                        prefs.setColorDown(color);
-                    } else if (target == PALETTE_UP) {
-                        prefs.setColorUp(color);
+                    if (target == 0) {
+                        MainActivity.this.prefs.setColorDown(color);
+                    } else if (target == 1) {
+                        MainActivity.this.prefs.setColorUp(color);
                     } else {
-                        prefs.setSpecsColor(color);
+                        MainActivity.this.prefs.setSpecsColor(color);
                         OverlayService.requestSpecsRefresh();
                     }
-                    refreshPalette(row, color);
-                    updatePreviews();
+                    MainActivity.this.refreshPalette(row, color);
+                    MainActivity.this.updatePreviews();
                 }
             });
             row.addView(dot);
         }
         final int count = row.getChildCount();
-        for (int i = 0; i < count; i++) {
-            final int idx = i;
-            row.getChildAt(i).setOnKeyListener((v, keyCode, event) -> {
-                if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-                LinearLayout downRow = findViewById(R.id.palette_down);
-                LinearLayout upRow = findViewById(R.id.palette_up);
-                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    if (idx > 0) row.getChildAt(idx - 1).requestFocus();
-                    return true;
+        for (int i2 = 0; i2 < count; i2++) {
+            final int idx = i2;
+            row.getChildAt(i2).setOnKeyListener(new View.OnKeyListener() { // from class: com.tv.overlay.MainActivity$$ExternalSyntheticLambda31
+                @Override // android.view.View.OnKeyListener
+                public final boolean onKey(View view, int i3, KeyEvent keyEvent) {
+                    return MainActivity.this.lambda$buildPalette$42(idx, row, count, target, view, i3, keyEvent);
                 }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    if (idx < count - 1) row.getChildAt(idx + 1).requestFocus();
-                    return true;
-                }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    if (target == PALETTE_DOWN) {
-                        focusView(R.id.btn_bg);
-                    } else if (target == PALETTE_UP && downRow != null && idx < downRow.getChildCount()) {
-                        downRow.getChildAt(idx).requestFocus();
-                    } else if (target == PALETTE_SPECS) {
-                        focusView(idx < 4 ? R.id.btn_specs_size_minus : R.id.btn_specs_size_plus);
-                    }
-                    return true;
-                }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    if (target == PALETTE_DOWN && upRow != null && idx < upRow.getChildCount()) {
-                        upRow.getChildAt(idx).requestFocus();
-                    } else if (target == PALETTE_SPECS) {
-                        focusSpecChipForPalette(idx);
-                    }
-                    return true;
-                }
-                return false;
             });
         }
     }
 
+    /* JADX INFO: Access modifiers changed from: private */
+    public /* synthetic */ boolean lambda$buildPalette$42(int idx, LinearLayout row, int count, int target, View v, int keyCode, KeyEvent event) {
+        if (event.getAction() != 0) {
+            return false;
+        }
+        LinearLayout downRow = (LinearLayout) findViewById(R.id.palette_down);
+        LinearLayout upRow = (LinearLayout) findViewById(R.id.palette_up);
+        if (keyCode == 21) {
+            if (idx > 0) {
+                row.getChildAt(idx - 1).requestFocus();
+            }
+            return true;
+        }
+        if (keyCode == 22) {
+            if (idx < count - 1) {
+                row.getChildAt(idx + 1).requestFocus();
+            }
+            return true;
+        }
+        if (keyCode == 19) {
+            if (target == 0) {
+                focusView(R.id.btn_bg);
+            } else if (target == 1 && downRow != null && idx < downRow.getChildCount()) {
+                downRow.getChildAt(idx).requestFocus();
+            } else if (target == 2) {
+                focusView(idx < 4 ? R.id.btn_specs_size_minus : R.id.btn_specs_size_plus);
+            }
+            return true;
+        }
+        if (keyCode != 20) {
+            return false;
+        }
+        if (target == 0 && upRow != null && idx < upRow.getChildCount()) {
+            upRow.getChildAt(idx).requestFocus();
+        } else if (target == 2) {
+            focusSpecChipForPalette(idx);
+        }
+        return true;
+    }
+
     private void focusView(int id) {
         View v = findViewById(id);
-        if (v != null) v.requestFocus();
+        if (v != null) {
+            v.requestFocus();
+        }
     }
 
     private void focusSpecChipForPalette(int idx) {
-        int[] ids = {
-                R.id.btn_spec_source, R.id.btn_spec_mode, R.id.btn_spec_mode,
-                R.id.btn_spec_res, R.id.btn_spec_res, R.id.btn_spec_res,
-                R.id.btn_spec_fps, R.id.btn_spec_total
-        };
-        if (idx < 0) idx = 0;
-        if (idx >= ids.length) idx = ids.length - 1;
+        int[] ids = {R.id.btn_spec_source, R.id.btn_spec_mode, R.id.btn_spec_mode, R.id.btn_spec_res, R.id.btn_spec_res, R.id.btn_spec_res, R.id.btn_spec_fps, R.id.btn_spec_total};
+        if (idx < 0) {
+            idx = 0;
+        }
+        if (idx >= ids.length) {
+            idx = ids.length - 1;
+        }
         focusView(ids[idx]);
     }
 
-    private void refreshPalette(LinearLayout row, int selected) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void refreshPalette(LinearLayout row, int selected) {
         for (int i = 0; i < row.getChildCount(); i++) {
             View v = row.getChildAt(i);
-            int color = (Integer) v.getTag();
+            int color = ((Integer) v.getTag()).intValue();
             Compat.setBg(v, dotBackground(color, color == selected));
         }
     }
 
     private Drawable dotBackground(int color, boolean selected) {
         StateListDrawable sld = new StateListDrawable();
-        sld.addState(new int[]{android.R.attr.state_focused},
-                flatDot(color, 0xFFFF7A45, dp(2), dp(3)));
-        sld.addState(new int[]{},
-                flatDot(color,
-                        selected ? 0xFFFFFFFF : 0x44FFFFFF,
-                        selected ? dp(2) : Math.max(1, dp(1)),
-                        selected ? dp(3) : dp(2)));
+        sld.addState(new int[]{android.R.attr.state_focused}, flatDot(color, -34235, dp(2.0f), dp(3.0f)));
+        sld.addState(new int[0], flatDot(color, selected ? -1 : 1157627903, selected ? dp(2.0f) : Math.max(1, dp(1.0f)), selected ? dp(3.0f) : dp(2.0f)));
         return sld;
     }
 
-    /** 样式与画面页的实色色板圆点：实色内圆 + 选中白环 / 焦点橙环 */
     private Drawable flatDot(int color, int ringColor, int ringWidth, int inset) {
         GradientDrawable outer = new GradientDrawable();
-        outer.setShape(GradientDrawable.OVAL);
-        outer.setColor(0x00000000);
+        outer.setShape(1);
+        outer.setColor(0);
         outer.setStroke(Math.max(1, ringWidth), ringColor);
-
         GradientDrawable inner = new GradientDrawable();
-        inner.setShape(GradientDrawable.OVAL);
+        inner.setShape(1);
         inner.setColor(color);
-
         LayerDrawable ld = new LayerDrawable(new Drawable[]{outer, inner});
         ld.setLayerInset(1, inset, inset, inset, inset);
         return ld;
     }
 
-    private int dp(float v) {
-        return Math.round(android.util.TypedValue.applyDimension(
-                android.util.TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    /* JADX INFO: Access modifiers changed from: private */
+    public int dp(float v) {
+        return Math.round(TypedValue.applyDimension(1, v, getResources().getDisplayMetrics()));
     }
 
     private String adbHint() {
-        return getString(R.string.adb_hint_fmt, getPackageName());
+        return getString(R.string.adb_hint_fmt, new Object[]{getPackageName()});
     }
 
-    private void toast(int resId) {
-        Toast.makeText(this, resId, Toast.LENGTH_SHORT).show();
+    /* JADX INFO: Access modifiers changed from: private */
+    public void toast(int resId) {
+        Toast.makeText(this, resId, 0).show();
     }
 }

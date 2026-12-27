@@ -1,6 +1,5 @@
 package com.tv.overlay;
 
-import android.annotation.TargetApi;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -8,14 +7,13 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -25,33 +23,31 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 
-/**
- * 版本更新的下载与安装：
- *  - APK 下载到应用内部缓存 getCacheDir()/update/，不需要存储权限；
- *  - 校验包名、versionCode（必须比当前新）与签名（必须与当前应用一致，否则系统也不允许覆盖安装）；
- *  - Android 8.0+ 需要「安装未知应用」授权，没授权时先跳到系统授权页；
- *  - Android 7.0+ 通过自带的 ApkFileProvider 提供 content:// URI 给系统安装器。
- */
+/* JADX INFO: loaded from: classes.dex */
 final class UpdateInstaller {
-
-    static final String AUTHORITY = "com.tv.overlay.apkprovider";
     static final String APK_NAME = "TVOverlay-update.apk";
+    static final String AUTHORITY = "com.tv.overlay.apkprovider";
+
+    interface Callback {
+        void onDone(File file, String str);
+    }
 
     private UpdateInstaller() {
     }
 
     static File updateFile(Context ctx) {
         File dir = new File(ctx.getCacheDir(), "update");
-        if (!dir.exists()) dir.mkdirs();
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
         return new File(dir, APK_NAME);
     }
 
-    /** Android 8.0+ 是否需要先去系统设置里允许本应用安装 APK */
     static boolean canInstall(Context ctx) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= 26) {
             try {
                 return ctx.getPackageManager().canRequestPackageInstalls();
-            } catch (Throwable t) {
+            } catch (Throwable th) {
                 return false;
             }
         }
@@ -59,190 +55,266 @@ final class UpdateInstaller {
     }
 
     static void openInstallPermissionSettings(Context ctx) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + ctx.getPackageName()));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(i);
-                return;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            Intent i = new Intent(Settings.ACTION_SECURITY_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (Build.VERSION.SDK_INT >= 26) {
+            Intent i = new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.parse("package:" + ctx.getPackageName()));
+            i.addFlags(268435456);
             ctx.startActivity(i);
-        } catch (Throwable ignored) {
+            return;
+        }
+        try {
+            Intent i2 = new Intent("android.settings.SECURITY_SETTINGS");
+            i2.addFlags(268435456);
+            ctx.startActivity(i2);
+        } catch (Throwable th) {
         }
     }
 
-    interface Callback {
-        /** 失败时 file 为 null，error 为原因；回调在主线程 */
-        void onDone(File file, String error);
-    }
-
-    static void download(final Context ctx, final String url, final String fallbackUrl,
-                         final Callback cb) {
+    static void download(Context ctx, final String url, final String fallbackUrl, final Callback cb) {
         final Context app = ctx.getApplicationContext();
         final Handler main = new Handler(Looper.getMainLooper());
-        new Thread(new Runnable() {
-            @Override
+        new Thread(new Runnable() { // from class: com.tv.overlay.UpdateInstaller.1
+            @Override // java.lang.Runnable
             public void run() {
-                File dst = updateFile(app);
-                Throwable firstError;
+                File dst = UpdateInstaller.updateFile(app);
                 try {
-                    // GitHub Release 附件在部分网络下可能连接超时；先试主地址，再试 Release 指定的备用源
-                    fetchAndVerify(app, url, dst, 8000, 15000);
-                    postDone(main, cb, dst, null);
-                    return;
-                } catch (Throwable t) {
-                    firstError = t;
-                }
-                String fallback = fallbackUrl == null ? null : fallbackUrl.trim();
-                if (fallback != null && !fallback.isEmpty() && !fallback.equals(url)) {
-                    try {
-                        fetchAndVerify(app, fallback, dst, 15000, 30000);
-                        postDone(main, cb, dst, null);
-                        return;
-                    } catch (Throwable t) {
-                        postDone(main, cb, null,
-                                describe(firstError) + "；备用源：" + describe(t));
-                        return;
+                    UpdateInstaller.fetchAndVerify(app, url, dst, 8000, 15000);
+                    UpdateInstaller.postDone(main, cb, dst, null);
+                } catch (Throwable firstError) {
+                    String fallback = fallbackUrl == null ? null : fallbackUrl.trim();
+                    if (fallback != null && !fallback.isEmpty() && !fallback.equals(url)) {
+                        try {
+                            UpdateInstaller.fetchAndVerify(app, fallback, dst, 15000, 30000);
+                            UpdateInstaller.postDone(main, cb, dst, null);
+                            return;
+                        } catch (Throwable t) {
+                            UpdateInstaller.postDone(main, cb, null, UpdateInstaller.describe(firstError) + "；备用源：" + UpdateInstaller.describe(t));
+                            return;
+                        }
                     }
+                    UpdateInstaller.postDone(main, cb, null, UpdateInstaller.describe(firstError));
                 }
-                postDone(main, cb, null, describe(firstError));
             }
         }, "update-download").start();
     }
 
-    private static String describe(Throwable t) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public static String describe(Throwable t) {
         return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
     }
 
-    private static void postDone(Handler main, final Callback cb, final File file, final String error) {
-        main.post(new Runnable() {
-            @Override
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void postDone(Handler main, final Callback cb, final File file, final String error) {
+        main.post(new Runnable() { // from class: com.tv.overlay.UpdateInstaller.2
+            @Override // java.lang.Runnable
             public void run() {
                 cb.onDone(file, error);
             }
         });
     }
 
-    /** 下载到 dst 并校验；失败抛出异常，临时文件会清理 */
-    private static void fetchAndVerify(Context app, String url, File dst,
-                                       int connectTimeout, int readTimeout) throws Exception {
+    /* JADX INFO: Access modifiers changed from: private */
+    /* JADX WARN: Code duplicated, block: B:72:0x0119  */
+    /* JADX WARN: Code duplicated, block: B:75:0x0122  */
+    /* JADX WARN: Code duplicated, block: B:83:0x0112 A[EXC_TOP_SPLITTER, SYNTHETIC] */
+    /* JADX WARN: Code duplicated, block: B:91:0x010b A[EXC_TOP_SPLITTER, SYNTHETIC] */
+    /* JADX WARN: Code duplicated, block: B:98:? A[SYNTHETIC] */
+    public static void fetchAndVerify(Context app, String url, File dst, int connectTimeout, int readTimeout) throws Exception {
+        Throwable th;
         File tmp = new File(dst.getAbsolutePath() + ".part");
-        if (tmp.exists()) tmp.delete();
+        if (tmp.exists()) {
+            tmp.delete();
+        }
         HttpURLConnection conn = null;
         InputStream in = null;
         FileOutputStream out = null;
         try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(connectTimeout);
-            conn.setReadTimeout(readTimeout);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36");
-            int code = conn.getResponseCode();
-            if (code != HttpURLConnection.HTTP_OK) {
-                throw new IllegalStateException("HTTP " + code);
-            }
-            in = conn.getInputStream();
-            out = new FileOutputStream(tmp);
-            byte[] buf = new byte[16384];
-            int n;
-            long total = 0;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-                total += n;
-                if (total > 100L * 1024 * 1024) {
-                    throw new IllegalStateException("安装包过大");
-                }
-            }
-            out.flush();
-            out.close();
-            out = null;
-            in.close();
-            in = null;
-            if (dst.exists()) dst.delete();
-            if (!tmp.renameTo(dst)) throw new IllegalStateException("保存安装包失败");
-            String err = verify(app, dst);
-            if (err != null) {
-                dst.delete();
-                throw new IllegalStateException(err);
-            }
-        } finally {
-            if (out != null) {
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
                 try {
+                    conn.setConnectTimeout(connectTimeout);
+                    try {
+                        conn.setReadTimeout(readTimeout);
+                        conn.setInstanceFollowRedirects(true);
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Mobile Safari/537.36");
+                        int code = conn.getResponseCode();
+                        try {
+                            if (code != 200) {
+                                throw new IllegalStateException("HTTP " + code);
+                            }
+                            InputStream in2 = conn.getInputStream();
+                            FileOutputStream out2 = new FileOutputStream(tmp);
+                            byte[] buf = new byte[16384];
+                            long total = 0;
+                            do {
+                                int n = in2.read(buf);
+                                if (n > 0) {
+                                    out2.write(buf, 0, n);
+                                    total += (long) n;
+                                } else {
+                                    out2.flush();
+                                    out2.close();
+                                    FileOutputStream out3 = null;
+                                    in2.close();
+                                    InputStream in3 = null;
+                                    if (dst.exists()) {
+                                        dst.delete();
+                                    }
+                                    if (!tmp.renameTo(dst)) {
+                                        throw new IllegalStateException("保存安装包失败");
+                                    }
+                                    String err = verify(app, dst);
+                                    if (err != null) {
+                                        dst.delete();
+                                        throw new IllegalStateException(err);
+                                    }
+                                    if (0 != 0) {
+                                        try {
+                                            out3.close();
+                                        } catch (Throwable th2) {
+                                        }
+                                    }
+                                    if (0 != 0) {
+                                        try {
+                                            in3.close();
+                                        } catch (Throwable th3) {
+                                        }
+                                    }
+                                    if (conn != null) {
+                                        conn.disconnect();
+                                    }
+                                    if (tmp.exists()) {
+                                        tmp.delete();
+                                        return;
+                                    }
+                                    return;
+                                }
+                            } while (total <= 104857600);
+                            throw new IllegalStateException("安装包过大");
+                        } catch (Throwable th4) {
+                            th = th4;
+                            th = th;
+                            if (0 != 0) {
+                                try {
+                                    out.close();
+                                } catch (Throwable th5) {
+                                }
+                            }
+                            if (0 != 0) {
+                                try {
+                                    in.close();
+                                } catch (Throwable th6) {
+                                }
+                            }
+                            if (conn != null) {
+                                conn.disconnect();
+                            }
+                            if (!tmp.exists()) {
+                                throw th;
+                            }
+                            tmp.delete();
+                            throw th;
+                        }
+                    } catch (Throwable th7) {
+                        th = th7;
+                    }
+                } catch (Throwable th8) {
+                    th = th8;
+                    th = th;
+                    if (0 != 0) {
+                        out.close();
+                    }
+                    if (0 != 0) {
+                        in.close();
+                    }
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                    if (!tmp.exists()) {
+                        throw th;
+                    }
+                    tmp.delete();
+                    throw th;
+                }
+            } catch (Throwable th9) {
+                th = th9;
+                th = th;
+                if (0 != 0) {
                     out.close();
-                } catch (Throwable ignored) {
                 }
-            }
-            if (in != null) {
-                try {
+                if (0 != 0) {
                     in.close();
-                } catch (Throwable ignored) {
                 }
+                if (conn != null) {
+                    conn.disconnect();
+                }
+                if (!tmp.exists()) {
+                    throw th;
+                }
+                tmp.delete();
+                throw th;
             }
-            if (conn != null) conn.disconnect();
-            if (tmp.exists()) tmp.delete();
+        } catch (Throwable th10) {
+            th = th10;
         }
     }
 
-    /** 校验下载的 APK，通过返回 null，否则返回原因 */
     static String verify(Context ctx, File file) {
+        int flags;
         try {
             PackageManager pm = ctx.getPackageManager();
-            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                    ? PackageManager.GET_SIGNING_CERTIFICATES
-                    : PackageManager.GET_SIGNATURES;
+            if (Build.VERSION.SDK_INT >= 28) {
+                flags = 134217728;
+            } else {
+                flags = 64;
+            }
             PackageInfo info = pm.getPackageArchiveInfo(file.getAbsolutePath(), flags);
-            if (info == null) return "安装包无法解析";
-            if (!ctx.getPackageName().equals(info.packageName)) return "安装包包名不匹配";
-            PackageInfo cur;
+            if (info == null) {
+                return "安装包无法解析";
+            }
+            if (!ctx.getPackageName().equals(info.packageName)) {
+                return "安装包包名不匹配";
+            }
             try {
-                cur = pm.getPackageInfo(ctx.getPackageName(), flags);
-            } catch (Throwable t) {
+                PackageInfo cur = pm.getPackageInfo(ctx.getPackageName(), flags);
+                long curCode = versionCodeOf(cur);
+                long newCode = versionCodeOf(info);
+                if (newCode <= curCode) {
+                    return "安装包版本不比当前新";
+                }
+                byte[] a = firstCert(cur);
+                byte[] b = firstCert(info);
+                if (a != null && b != null) {
+                    if (!MessageDigest.isEqual(a, b)) {
+                        return "安装包签名与当前应用不一致，无法直接覆盖更新";
+                    }
+                    return null;
+                }
+                return "安装包缺少签名信息";
+            } catch (Throwable th) {
                 return "读取当前版本信息失败";
             }
-            long curCode = versionCodeOf(cur);
-            long newCode = versionCodeOf(info);
-            if (newCode <= curCode) return "安装包版本不比当前新";
-            byte[] a = firstCert(cur);
-            byte[] b = firstCert(info);
-            if (a == null || b == null) return "安装包缺少签名信息";
-            if (!MessageDigest.isEqual(a, b)) {
-                return "安装包签名与当前应用不一致，无法直接覆盖更新";
-            }
-            return null;
         } catch (Throwable t) {
             return "校验安装包失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
         }
     }
 
-    /** 当前安装包 versionCode；API 28+ 用 getLongVersionCode，低版本隔离在 Api28 里 */
     static long versionCodeOf(PackageInfo info) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= 28) {
             return Api28.versionCode(info);
         }
         return info.versionCode;
     }
 
-    @SuppressWarnings("deprecation")
     private static byte[] firstCert(PackageInfo info) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= 28) {
             return Api28.firstCert(info);
         }
-        return (info.signatures != null && info.signatures.length > 0)
-                ? info.signatures[0].toByteArray() : null;
+        if (info.signatures == null || info.signatures.length <= 0) {
+            return null;
+        }
+        return info.signatures[0].toByteArray();
     }
 
-    /**
-     * API 28+ 的方法单独成类：minSdk 14 的 Dalvik 在加载外层类时不会解析这里的新类型，
-     * 避免低版本电视出现 VerifyError。
-     */
-    @TargetApi(Build.VERSION_CODES.P)
     private static final class Api28 {
         private Api28() {
         }
@@ -252,60 +324,46 @@ final class UpdateInstaller {
         }
 
         static byte[] firstCert(PackageInfo info) {
-            android.content.pm.SigningInfo si = info.signingInfo;
-            if (si == null) return null;
-            Signature[] arr = si.hasMultipleSigners()
-                    ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
-            return (arr != null && arr.length > 0) ? arr[0].toByteArray() : null;
+            SigningInfo si = info.signingInfo;
+            if (si == null) {
+                return null;
+            }
+            Signature[] arr = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+            if (arr == null || arr.length <= 0) {
+                return null;
+            }
+            return arr[0].toByteArray();
         }
     }
 
-    /** 调起系统安装器：Android 9+ 优先走 PackageInstaller 会话，失败才回退 ACTION_VIEW */
     static void install(Context ctx) {
         File file = updateFile(ctx);
         if (!file.exists()) {
-            Toast.makeText(ctx, R.string.update_file_missing, Toast.LENGTH_SHORT).show();
-            return;
+            Toast.makeText(ctx, R.string.update_file_missing, 0).show();
+        } else if (Build.VERSION.SDK_INT >= 28 && Api28Install.install(ctx)) {
+            Toast.makeText(ctx, R.string.update_installing, 1).show();
+        } else {
+            openLegacyInstaller(ctx, file);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            if (Api28Install.install(ctx)) {
-                Toast.makeText(ctx, R.string.update_installing, Toast.LENGTH_LONG).show();
-                return;
-            }
-        }
-        openLegacyInstaller(ctx, file);
     }
 
-    /**
-     * 旧版路径：用 ApkFileProvider 的 content:// URI 调 ACTION_VIEW。
-     * 部分 Android 14 电视的 InstallStart 在转交时丢临时授权导致崩溃，所以新系统优先走上面的安装会话。
-     */
     static void openLegacyInstaller(Context ctx, File file) {
         Uri uri;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        if (Build.VERSION.SDK_INT >= 24) {
             uri = new Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(APK_NAME).build();
         } else {
             uri = Uri.fromFile(file);
         }
-        Intent i = new Intent(Intent.ACTION_VIEW);
+        Intent i = new Intent("android.intent.action.VIEW");
         i.setDataAndType(uri, "application/vnd.android.package-archive");
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.addFlags(268435457);
         try {
             ctx.startActivity(i);
         } catch (Throwable t) {
-            Toast.makeText(ctx, ctx.getString(R.string.update_install_failed_fmt,
-                    t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()),
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(ctx, ctx.getString(R.string.update_install_failed_fmt, t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()), 1).show();
         }
     }
 
-    /**
-     * Android 9+ 通过 PackageInstaller 会话安装：系统直接从本应用的会话流读取 APK，
-     * 不需要把 content:// URI 交给外部安装器，彻底避开 InstallStart 的 URI 授权崩溃。
-     * 与 Aerial 的做法一致：Android 12+ 申请免二次确认（应用更新自身），
-     * 若系统仍要求确认，会回调 STATUS_PENDING_USER_ACTION 并由 UpdateInstallReceiver 打开确认页。
-     */
-    @TargetApi(Build.VERSION_CODES.P)
     private static final class Api28Install {
         private Api28Install() {
         }

@@ -8,7 +8,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
-import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -16,8 +15,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Layout;
 import android.text.SpannableStringBuilder;
-import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
@@ -25,7 +24,6 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -34,115 +32,296 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-
-/**
- * 前台服务：常驻悬浮窗，每秒刷新一次上下行实时速率。
- *
- * 位置支持两种模式：
- *  - 四角预设（gravity 对齐，窗口宽度变化也能贴边）
- *  - 自由位置（拖动过、或用设置页「左移 / 右移 / 上移 / 下移」微调过），以屏幕比例保存
- *
- * 悬浮窗始终 FLAG_NOT_FOCUSABLE，不接管遥控器，也不影响任何下层应用的按键。
- *
- * 关于边界：窗口带 FLAG_LAYOUT_IN_SCREEN，lp.x / lp.y 是**整块屏幕**坐标，
- * 所以必须用真实屏幕尺寸（getMaximumWindowMetrics / getRealMetrics）来夹取，
- * 不能用 getResources().getDisplayMetrics()——后者是应用可用区域，
- * 扣掉了系统装饰，会导致右下角永远差一截、到不了屏幕边缘。
- */
+/* JADX INFO: loaded from: classes.dex */
 public class OverlayService extends Service {
-
     public static final String ACTION_START = "com.tv.overlay.START";
     public static final String ACTION_STOP = "com.tv.overlay.STOP";
-
+    private static final long BOOT_FIRST_DELAY_MS = 8000;
+    private static final long BOOT_WINDOW_MS = 180000;
+    private static final int CARD_FILL = -871689958;
+    private static final int CARD_PAD_H_DP = 12;
+    private static final int CARD_PAD_V_DP = 6;
+    private static final int CARD_RADIUS_DP = 12;
+    private static final int CARD_STROKE = 654311423;
     private static final String CHANNEL_ID = "overlay_channel";
-    private static final int NOTI_ID = 1001;
     private static final String EXTRA_DELAY = "delay_start";
     private static final String EXTRA_FROM_USER = "from_user";
-
-    /** 开机场景首次挂窗的延迟：等 Launcher / 窗口服务就绪 */
-    private static final long BOOT_FIRST_DELAY_MS = 8000L;
-    /** 开机阶段挂窗失败后的退避重试：4s 起步，每次 +1s，封顶 15s，最多 40 次（约 8 分钟） */
-    private static final long RETRY_MIN_DELAY_MS = 4000L;
-    private static final long RETRY_MAX_DELAY_MS = 15000L;
     private static final int MAX_RETRY = 40;
-    /** 无障碍兜底拉起的节流间隔，避免窗口切换频繁时反复 startService */
-    private static final long REVIVE_INTERVAL_MS = 8000L;
-    /** 开机阶段的时间窗口：这段时间内的自动拉起要遵守「开机自启」开关 */
-    private static final long BOOT_WINDOW_MS = 180000L;
-
-    public static volatile boolean running = false;
-
-    /** 供设置页的位置微调直接驱动当前正在运行的悬浮窗 */
+    private static final int NOTI_ID = 1001;
+    private static final long PERMISSION_GRACE_DELAY_MS = 2000;
+    private static final int PERMISSION_GRACE_MAX = 6;
+    private static final long RETRY_MAX_DELAY_MS = 15000;
+    private static final long RETRY_MIN_DELAY_MS = 4000;
+    private static final long REVIVE_INTERVAL_MS = 8000;
+    private static final long SCREEN_ON_GRACE_MS = 450;
+    private static final long UI_LEAVE_GRACE_MS = 700;
     private static OverlayService sInstance;
-    private static long sLastReviveAt = 0L;
-
-    /**
-     * 小米电视（澎湃OS）的 MitvWindowManager 只要在回桌面/待机时发现某个应用还持有系统窗口
-     * （包括 TYPE_ACCESSIBILITY_OVERLAY），就会直接强停该应用，系统随即把它的无障碍服务从启用列表里删掉。
-     * 因此在屏幕关闭 / 待机时必须先拆掉窗口、避开系统检查，稍后再挂回。
-     * 这些状态只影响窗口显隐，不停止前台服务和无障碍绑定，所以无障碍服务不会被系统移除。
-     * 设置页 / 排行页不再摘窗，方便边调设置边看悬浮窗效果。
-     */
-    private static final long UI_LEAVE_GRACE_MS = 1200L;
-    private static final long SCREEN_ON_GRACE_MS = 450L;
+    private static volatile String sLiveDownRate;
+    private static volatile Runnable sLivePreviewListener;
+    private static volatile ScreenInfoSampler.Snapshot sLiveSnapshot;
+    private static volatile ScreenInfoSampler.SpecsData sLiveSpecsData;
+    private static volatile String sLiveUpRate;
+    private static IBinder sUiHostToken;
+    private static WindowManager sUiHostWm;
+    private LinearLayout container;
+    private View detachedView;
+    private float downRawX;
+    private float downRawY;
+    private int downX;
+    private int downY;
+    private boolean dragging;
+    private IBinder hostToken;
+    private WindowManager hostWm;
+    private ScreenInfoSampler.SpecsData lastSpecsData;
+    private float lockedDownRawX;
+    private float lockedDownRawY;
+    private boolean lockedTouchHintShown;
+    private WindowManager.LayoutParams lp;
+    private Prefs prefs;
+    private LinearLayout row;
+    private TextView[] specRows;
+    private LinearLayout specsContainer;
+    private float specsDownRawX;
+    private float specsDownRawY;
+    private int specsDownX;
+    private int specsDownY;
+    private boolean specsDragging;
+    private WindowManager.LayoutParams specsLp;
+    private ScreenInfoSampler specsSampler;
+    private TextView tvDown;
+    private TextView tvUp;
+    private WindowManager wm;
+    public static volatile boolean running = false;
+    private static long sLastReviveAt = 0;
     private static final Handler sSuppressHandler = new Handler(Looper.getMainLooper());
     private static boolean sScreenOffHold = false;
-    private static long sSuppressGraceUntil = 0L;
-
-    /** 设置页 / 排行页在前台时，把悬浮窗临时挂到 Activity 自己的子窗口层（TYPE_APPLICATION_PANEL）。
-     *  这种窗口属于普通应用窗口而不是系统悬浮窗，既能保持可见、可拖动，又不会在返回桌面时
-     *  触发小米电视 MitvWindowManager 的「持有系统窗口就强停」逻辑。 */
-    private static WindowManager sUiHostWm;
-    private static IBinder sUiHostToken;
-
-    private static final Runnable sRestoreAfterSuppressTask = new Runnable() {
-        @Override
+    private static long sSuppressGraceUntil = 0;
+    private static final Runnable sRestoreAfterSuppressTask = new Runnable() { // from class: com.tv.overlay.OverlayService.1
+        @Override // java.lang.Runnable
         public void run() {
-            if (isWindowSuppressed()) return;
-            restoreAfterSuppressNow();
+            if (OverlayService.isWindowSuppressed()) {
+                return;
+            }
+            OverlayService.restoreAfterSuppressNow();
+        }
+    };
+    private boolean usingAccessibility = false;
+    private boolean usingUiHost = false;
+    private String lastSpecsKey = "";
+    private float specsFreeXR = -1.0f;
+    private float specsFreeYR = -1.0f;
+    private boolean freeStackLinked = false;
+    private float freeStackBottomRatio = -1.0f;
+    private float freeStackCenterXRatio = -1.0f;
+    private float freeStackGapDp = 0.0f;
+    private boolean applyingFreeAnchor = false;
+    private boolean pendingForceAnchorCapture = false;
+    private boolean specsLayoutValid = false;
+    private int lastSpecsLayoutW = 0;
+    private int lastSpecsLayoutH = 0;
+    private int specsSampleFailures = 0;
+    private volatile boolean specsRefreshQueued = false;
+    private int trafficOriginX = 0;
+    private int trafficOriginY = 0;
+    private int specsOriginX = 0;
+    private int specsOriginY = 0;
+    private long lastRxRate = -1;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final TrafficSampler sampler = new TrafficSampler();
+    private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() { // from class: com.tv.overlay.OverlayService.3
+        @Override // android.content.BroadcastReceiver
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) {
+                return;
+            }
+            String action = intent.getAction();
+            if ("android.intent.action.SCREEN_OFF".equals(action)) {
+                OverlayService.onScreenOffForSuppress();
+            } else if ("android.intent.action.SCREEN_ON".equals(action) || "android.intent.action.USER_PRESENT".equals(action)) {
+                OverlayService.onScreenOnForSuppress();
+            }
+        }
+    };
+    private int lastCorner = -999;
+    private int lastTextSize = -1;
+    private boolean lastShowBg = false;
+    private int lastColorDown = 0;
+    private int lastColorUp = 0;
+    private int lastSpecsTextSize = -1;
+    private int lastSpecsColor = 0;
+    private boolean lastSpecsShowBg = false;
+    private boolean stackReflowing = false;
+    private int trafficColW = 0;
+    private long lastLockToastAt = 0;
+    private int screenW = 0;
+    private int screenH = 0;
+    private float freeXR = -1.0f;
+    private float freeYR = -1.0f;
+    private int touchSlop = 12;
+    private boolean userStart = false;
+    private boolean startPending = false;
+    private int retryCount = 0;
+    private int permissionGraceRetries = 0;
+    private final Runnable startOverlayTask = new Runnable() { // from class: com.tv.overlay.OverlayService.4
+        @Override // java.lang.Runnable
+        public void run() {
+            OverlayService.this.startPending = false;
+            if (OverlayService.running) {
+                return;
+            }
+            if (!OverlayService.this.prefs.anyOverlayEnabled()) {
+                OverlayService.this.stopSelf();
+                return;
+            }
+            if (!Compat.canShowOverlay(OverlayService.this) && !OverlayService.hasUiHost()) {
+                if (!OverlayService.this.userStart && OverlayAccessibilityService.supportsAccessibilityOverlay() && OverlayService.this.prefs.accessibilityUsed() && OverlayService.this.permissionGraceRetries < 6) {
+                    OverlayService.this.permissionGraceRetries++;
+                    OverlayService.this.scheduleStart(OverlayService.PERMISSION_GRACE_DELAY_MS);
+                    return;
+                } else {
+                    OverlayService.this.prefs.setEnabled(false);
+                    OverlayService.this.prefs.setShowSpecs(false);
+                    OverlayService.this.stopSelf();
+                    return;
+                }
+            }
+            OverlayService.this.permissionGraceRetries = 0;
+            if (OverlayService.this.addOverlay()) {
+                OverlayService.running = true;
+                OverlayService.this.userStart = false;
+                OverlayService.this.retryCount = 0;
+                if (OverlayService.this.prefs.enabled()) {
+                    OverlayService.this.sampler.reset();
+                }
+                OverlayService.this.handler.removeCallbacks(OverlayService.this.ticker);
+                OverlayService.this.handler.postDelayed(OverlayService.this.ticker, 1000L);
+                return;
+            }
+            if (!OverlayService.this.userStart) {
+                OverlayService.this.handleStartFailure();
+            } else if (!OverlayService.this.hasAccessibilityHost()) {
+                OverlayService.this.prefs.setEnabled(false);
+                OverlayService.this.prefs.setShowSpecs(false);
+                OverlayService.this.stopSelf();
+            }
+        }
+    };
+    private final Runnable ticker = new Runnable() { // from class: com.tv.overlay.OverlayService.5
+        @Override // java.lang.Runnable
+        public void run() {
+            if (OverlayService.running) {
+                if (!OverlayService.this.prefs.anyOverlayEnabled()) {
+                    OverlayService.this.stopSelf();
+                    return;
+                }
+                if (OverlayService.isWindowSuppressed()) {
+                    if (OverlayService.this.container != null || OverlayService.this.specsContainer != null || OverlayService.this.hostWm != null) {
+                        OverlayService.this.detachAllOverlays();
+                    }
+                } else if (OverlayService.this.hostWm == null) {
+                    OverlayService.this.rebuildOverlay();
+                } else {
+                    OverlayService.this.syncAllNow();
+                }
+                if (OverlayService.running) {
+                    OverlayService.this.handler.removeCallbacks(this);
+                    OverlayService.this.handler.postDelayed(this, 1000L);
+                }
+            }
+        }
+    };
+    private final Runnable reattachTask = new Runnable() { // from class: com.tv.overlay.OverlayService.6
+        @Override // java.lang.Runnable
+        public void run() {
+            if (!OverlayService.running || OverlayService.this.detachedView == null) {
+                return;
+            }
+            if (OverlayService.this.detachedView.getWindowToken() != null) {
+                OverlayService.this.detachedView = null;
+            } else {
+                OverlayService.this.detachedView = null;
+                OverlayService.this.rebuildOverlay();
+            }
+        }
+    };
+    private final Runnable stackReflowTask = new Runnable() { // from class: com.tv.overlay.OverlayService.7
+        @Override // java.lang.Runnable
+        public void run() {
+            int corner;
+            if (OverlayService.this.prefs == null || !OverlayService.running || OverlayService.this.stackReflowing || (corner = OverlayService.this.prefs.stackCorner()) < 0 || OverlayService.this.container == null || OverlayService.this.lp == null || OverlayService.this.specsContainer == null || OverlayService.this.specsLp == null) {
+                return;
+            }
+            OverlayService.this.layoutStackedBlock(corner, false);
+        }
+    };
+    private final Runnable freeAnchorTask = new Runnable() { // from class: com.tv.overlay.OverlayService.8
+        @Override // java.lang.Runnable
+        public void run() {
+            OverlayService.this.applyFreeStackAnchor();
+        }
+    };
+    private final Runnable captureFreeAnchorTask = new Runnable() { // from class: com.tv.overlay.OverlayService.9
+        @Override // java.lang.Runnable
+        public void run() {
+            boolean force = OverlayService.this.pendingForceAnchorCapture;
+            OverlayService.this.pendingForceAnchorCapture = false;
+            if (OverlayService.this.prefs == null || OverlayService.this.prefs.corner() != -1 || OverlayService.this.prefs.stackCorner() >= 0) {
+                return;
+            }
+            if (force || !OverlayService.this.freeStackLinked) {
+                OverlayService.this.maybeCaptureFreeStackAnchor(force);
+            }
         }
     };
 
-    private static boolean hasUiHost() {
-        return sUiHostWm != null && sUiHostToken != null && sUiHostToken.isBinderAlive();
+    /* JADX INFO: Access modifiers changed from: private */
+    public static boolean hasUiHost() {
+        return (sUiHostWm == null || sUiHostToken == null || !sUiHostToken.isBinderAlive()) ? false : true;
     }
 
-    /** 设置页 / 排行页进入前台：将实际悬浮窗切到 Activity 子窗口宿主，保持可见 */
     static void attachUiHost(Context ctx, WindowManager hostWm, IBinder token) {
-        if (hostWm == null || token == null) return;
+        if (hostWm == null || token == null) {
+            return;
+        }
         sUiHostWm = hostWm;
         sUiHostToken = token;
         sSuppressHandler.removeCallbacks(sRestoreAfterSuppressTask);
         sSuppressGraceUntil = 0L;
         OverlayService s = sInstance;
         if (s != null) {
-            if (s.prefs == null || !s.prefs.anyOverlayEnabled()) return;
-            if (s.running) {
-                if (isWindowSuppressed()) return;
-                if (s.usingUiHost && s.hostWm == hostWm && s.hostToken == token) return;
+            if (s.prefs == null || !s.prefs.anyOverlayEnabled()) {
+                return;
+            }
+            if (running) {
+                if (isWindowSuppressed()) {
+                    return;
+                }
+                if (s.usingUiHost && s.hostWm == hostWm && s.hostToken == token) {
+                    return;
+                }
                 s.rebuildOverlay();
                 Log.d("TVOverlay", "attachUiHost rebuild as panel");
                 return;
             }
-            // 失败后处于退避重试中：取消等待，交给 start 意图立即以子窗口宿主重试
             s.handler.removeCallbacks(s.startOverlayTask);
             s.startPending = false;
             s.retryCount = 0;
             s.permissionGraceRetries = 0;
-        } else if (ctx == null
-                || !new Prefs(ctx.getApplicationContext()).anyOverlayEnabled()) {
+        } else if (ctx == null || !new Prefs(ctx.getApplicationContext()).anyOverlayEnabled()) {
             return;
         }
-        // 服务不在或尚未运行时也能直接以 Activity 子窗口恢复，不依赖系统悬浮窗权限
-        if (ctx != null) start(ctx);
+        if (ctx != null) {
+            start(ctx);
+        }
     }
 
-    /** 设置页 / 排行页离开前台：清掉 Activity 宿主并按原逻辑摘窗过渡，延迟挂回系统悬浮窗 */
     static void detachUiHost() {
         sUiHostWm = null;
         sUiHostToken = null;
         OverlayService s = sInstance;
-        if (s == null || !s.running) return;
+        if (s == null || !running) {
+            return;
+        }
         sSuppressHandler.removeCallbacks(sRestoreAfterSuppressTask);
         detachForSuppressionNow();
         scheduleSuppressRestore(UI_LEAVE_GRACE_MS);
@@ -150,8 +329,7 @@ public class OverlayService extends Service {
     }
 
     static boolean isWindowSuppressed() {
-        return sScreenOffHold
-                || SystemClock.uptimeMillis() < sSuppressGraceUntil;
+        return sScreenOffHold || SystemClock.uptimeMillis() < sSuppressGraceUntil;
     }
 
     private static void scheduleSuppressRestore(long delayMs) {
@@ -167,408 +345,416 @@ public class OverlayService extends Service {
     }
 
     static void onScreenOnForSuppress() {
-        if (!sScreenOffHold) return;
-        sScreenOffHold = false;
-        scheduleSuppressRestore(SCREEN_ON_GRACE_MS);
+        if (sScreenOffHold) {
+            sScreenOffHold = false;
+            scheduleSuppressRestore(SCREEN_ON_GRACE_MS);
+        }
     }
 
     private static void detachForSuppressionNow() {
-        final OverlayService s = sInstance;
-        if (s == null) return;
+        OverlayService s = sInstance;
+        if (s == null) {
+            return;
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             s.detachAllOverlays();
         } else {
-            s.handler.post(new Runnable() {
-                @Override
+            s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.2
+                @Override // java.lang.Runnable
                 public void run() {
-                    if (sInstance == s) s.detachAllOverlays();
+                    if (OverlayService.sInstance == s) {
+                        s.detachAllOverlays();
+                    }
                 }
             });
         }
     }
 
-    private static void restoreAfterSuppressNow() {
-        final OverlayService s = sInstance;
-        if (s == null || s.prefs == null) return;
-        if (!s.prefs.anyOverlayEnabled()) {
-            if (s.running) s.stopSelf();
+    /* JADX INFO: Access modifiers changed from: private */
+    public static void restoreAfterSuppressNow() {
+        OverlayService s = sInstance;
+        if (s == null || s.prefs == null) {
             return;
         }
-        if (!s.running) {
+        if (!s.prefs.anyOverlayEnabled()) {
+            if (running) {
+                s.stopSelf();
+            }
+        } else if (!running) {
             s.retryCount = 0;
             s.startOverlayTask.run();
-            return;
-        }
-        if (s.hostWm == null
-                || (s.prefs.enabled() && s.container == null)
-                || (s.prefs.showSpecs() && s.specsContainer == null)) {
+        } else if (s.hostWm == null || ((s.prefs.enabled() && s.container == null) || (s.prefs.showSpecs() && s.specsContainer == null))) {
             s.rebuildOverlay();
         }
     }
 
-    private WindowManager wm;
-    /**
-     * 当前真正挂悬浮窗的 WindowManager：
-     * 普通模式用 wm（应用自己的），无障碍模式用 OverlayAccessibilityService 的。
-     */
-    private WindowManager hostWm;
-    /** 当前悬浮窗是否挂在无障碍窗口层（TYPE_ACCESSIBILITY_OVERLAY）上 */
-    private boolean usingAccessibility = false;
-    /** 当前悬浮窗是否挂在设置页 Activity 的子窗口层（TYPE_APPLICATION_PANEL）上 */
-    private boolean usingUiHost = false;
-    private IBinder hostToken;
-    private LinearLayout container;
-    private LinearLayout row;
-    private WindowManager.LayoutParams lp;
-    private TextView tvDown;
-    private TextView tvUp;
-
-    /** 画面信息独立悬浮窗：单独窗口、单独位置，可拖动 */
-    private LinearLayout specsContainer;
-    private WindowManager.LayoutParams specsLp;
-    private TextView[] specRows;
-    private ScreenInfoSampler.SpecsData lastSpecsData;
-    private String lastSpecsKey = "";
-    private float specsFreeXR = -1f;
-    private float specsFreeYR = -1f;
-    private float specsDownRawX, specsDownRawY;
-    private int specsDownX, specsDownY;
-    private boolean specsDragging;
-
-    /** 画面信息（HDR / 分辨率 / 码率）随机每秒网速一起刷新；模式切换/播放器广播还会立即触发 */
-    private ScreenInfoSampler specsSampler;
-    private long lastRxRate = -1L;
-
-    /** 给设置页「样式与画面」实时预览用的最新快照；服务停止时清空 */
-    private static volatile String sLiveUpRate;
-    private static volatile String sLiveDownRate;
-    private static volatile ScreenInfoSampler.SpecsData sLiveSpecsData;
-    private static volatile ScreenInfoSampler.Snapshot sLiveSnapshot;
-    private static volatile Runnable sLivePreviewListener;
-
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final TrafficSampler sampler = new TrafficSampler();
-    private Prefs prefs;
-    private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (intent == null || intent.getAction() == null) return;
-            String action = intent.getAction();
-            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                OverlayService.onScreenOffForSuppress();
-            } else if (Intent.ACTION_SCREEN_ON.equals(action)
-                    || Intent.ACTION_USER_PRESENT.equals(action)) {
-                OverlayService.onScreenOnForSuppress();
-            }
+    /* JADX INFO: Access modifiers changed from: private */
+    public void scheduleStackReflow() {
+        if (this.prefs == null || this.prefs.stackCorner() < 0 || this.container == null || this.lp == null || this.specsContainer == null || this.specsLp == null) {
+            return;
         }
-    };
-
-    private int lastCorner = -999;
-    private int lastTextSize = -1;
-    private boolean lastShowBg = false;
-    private int lastColorDown = 0;
-    private int lastColorUp = 0;
-    private int lastSpecsTextSize = -1;
-    private int lastSpecsColor = 0;
-    private boolean lastSpecsShowBg = false;
-    /** 默认排版正在推布局，避免布局回调再次排重排任务 */
-    private boolean stackReflowing = false;
-    /** 流量两列当前锁定的列宽（只扩不缩，字号变化时重置） */
-    private int trafficColW = 0;
-    private static final int CARD_FILL = 0xCC0B111A;
-    private static final int CARD_STROKE = 0x26FFFFFF;
-    private static final int CARD_RADIUS_DP = 12;
-    private static final int CARD_PAD_H_DP = 12;
-    private static final int CARD_PAD_V_DP = 6;
-
-    /** 锁定位置时，拖动任一悬浮窗只提示一次解锁，不跟手 */
-    private float lockedDownRawX, lockedDownRawY;
-    private boolean lockedTouchHintShown;
-    private long lastLockToastAt = 0L;
-
-    /** 真实屏幕尺寸（供 lp 坐标夹取），配置变化时刷新 */
-    private int screenW = 0;
-    private int screenH = 0;
-
-    /** 自由位置的内存态比例，避免每帧读写 SharedPreferences 抖动 */
-    private float freeXR = -1f;
-    private float freeYR = -1f;
-
-    // 拖动状态
-    private int touchSlop = 12;
-    private float downRawX, downRawY;
-    private int downX, downY;
-    private boolean dragging;
-
-    /** 本次启动是否由用户在设置页主动点开启（只有这种失败才直接回写为关闭） */
-    private boolean userStart = false;
-    /** startOverlayTask 是否已经排在 handler 里等执行 */
-    private boolean startPending = false;
-    private int retryCount = 0;
-    /** 应用覆盖安装后系统可能延迟恢复无障碍绑定，给权限判定留一小段宽限重试 */
-    private int permissionGraceRetries = 0;
-    private static final int PERMISSION_GRACE_MAX = 6;
-    private static final long PERMISSION_GRACE_DELAY_MS = 2000L;
-    /** 已被 WindowManager 摘掉的旧窗口，用于判断是否需要自愈重建 */
-    private View detachedView;
-
-    private final Runnable startOverlayTask = new Runnable() {
-        @Override
-        public void run() {
-            startPending = false;
-            if (running) return;
-            if (!prefs.anyOverlayEnabled()) {
-                stopSelf();
-                return;
-            }
-            if (!Compat.canShowOverlay(OverlayService.this) && !hasUiHost()) {
-                if (!userStart && OverlayAccessibilityService.supportsAccessibilityOverlay()
-                        && prefs.accessibilityUsed()
-                        && permissionGraceRetries < PERMISSION_GRACE_MAX) {
-                    permissionGraceRetries++;
-                    scheduleStart(PERMISSION_GRACE_DELAY_MS);
-                    return;
-                }
-                prefs.setEnabled(false);
-                prefs.setShowSpecs(false);
-                stopSelf();
-                return;
-            }
-            permissionGraceRetries = 0;
-            if (addOverlay()) {
-                running = true;
-                userStart = false;
-                retryCount = 0;
-                if (prefs.enabled()) sampler.reset();
-                handler.removeCallbacks(ticker);
-                handler.postDelayed(ticker, 1000L);
-                return;
-            }
-            // 挂窗失败：开机阶段窗口服务/桌面可能还没就绪，退避重试，
-            // 不能像以前那样直接把开关清掉，否则这次开机就再也不会自动重试了。
-            if (!userStart) {
-                handleStartFailure();
-                return;
-            }
-            // 用户在设置页主动开启时失败：保持旧行为直接回写关闭；
-            // 无障碍已开启但服务还没连上属于例外，等它连接后的回调再重试
-            if (!hasAccessibilityHost()) {
-                prefs.setEnabled(false);
-                prefs.setShowSpecs(false);
-                stopSelf();
-            }
-        }
-    };
-
-    private final Runnable ticker = new Runnable() {
-        @Override
-        public void run() {
-            if (!running) return;
-            if (!prefs.anyOverlayEnabled()) {
-                stopSelf();
-                return;
-            }
-            if (isWindowSuppressed()) {
-                if (container != null || specsContainer != null || hostWm != null) {
-                    detachAllOverlays();
-                }
-            } else if (hostWm == null) {
-                rebuildOverlay();
-            } else {
-                syncAllNow();
-            }
-            if (!running) return;
-            handler.removeCallbacks(this);
-            handler.postDelayed(this, 1000L);
-        }
-    };
-
-    /** 悬浮窗被系统/ROM 摘掉（进程还在）时，1 秒后检查并按需重建 */
-    private final Runnable reattachTask = new Runnable() {
-        @Override
-        public void run() {
-            if (!running || detachedView == null) return;
-            if (detachedView.getWindowToken() != null) {
-                detachedView = null;
-                return;
-            }
-            detachedView = null;
-            rebuildOverlay();
-        }
-    };
-
-    /** 默认排版后窗宽高变化（字号、开关项、占位隐藏等）时保持右下角居中排版 */
-    private final Runnable stackReflowTask = new Runnable() {
-        @Override
-        public void run() {
-            if (prefs == null || !running || stackReflowing) return;
-            int corner = prefs.stackCorner();
-            if (corner < 0) return;
-            if (container == null || lp == null || specsContainer == null || specsLp == null) return;
-            layoutStackedBlock(corner, false);
-        }
-    };
-
-    private void scheduleStackReflow() {
-        if (prefs == null || prefs.stackCorner() < 0) return;
-        if (container == null || lp == null || specsContainer == null || specsLp == null) return;
-        handler.removeCallbacks(stackReflowTask);
-        handler.postDelayed(stackReflowTask, 40L);
+        this.handler.removeCallbacks(this.stackReflowTask);
+        this.handler.postDelayed(this.stackReflowTask, 40L);
     }
 
-    /** 用户手动拖动/微调/换角时退出默认排版联动 */
-    private void clearStackMode() {
-        if (prefs != null && prefs.stackCorner() >= 0) {
-            prefs.setStackCorner(-1);
-            handler.removeCallbacks(stackReflowTask);
+    private void scheduleFreeStackAnchor(long delayMs) {
+        if (this.handler == null || this.prefs == null || !this.freeStackLinked || this.prefs.corner() != -1 || this.prefs.stackCorner() >= 0) {
+            return;
+        }
+        this.handler.removeCallbacks(this.freeAnchorTask);
+        this.handler.postDelayed(this.freeAnchorTask, delayMs);
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void scheduleCaptureFreeStackAnchor(boolean force) {
+        if (this.handler == null || this.prefs == null || this.prefs.corner() != -1 || this.prefs.stackCorner() >= 0) {
+            return;
+        }
+        if (force) {
+            this.pendingForceAnchorCapture = true;
+        }
+        this.handler.removeCallbacks(this.captureFreeAnchorTask);
+        this.handler.postDelayed(this.captureFreeAnchorTask, 60L);
+    }
+
+    private void loadFreeStackAnchor() {
+        this.freeStackLinked = this.prefs != null && this.prefs.corner() == -1 && this.prefs.stackCorner() < 0 && this.prefs.hasFreeStackAnchor();
+        if (this.freeStackLinked) {
+            this.freeStackBottomRatio = this.prefs.freeStackBottomRatio();
+            this.freeStackCenterXRatio = this.prefs.freeStackCenterXRatio();
+            this.freeStackGapDp = this.prefs.freeStackGapDp();
+            if (this.freeStackBottomRatio < 0.0f || this.freeStackCenterXRatio < 0.0f) {
+                this.freeStackLinked = false;
+            }
+        }
+        this.pendingForceAnchorCapture = false;
+    }
+
+    private void clearFreeStackAnchor(boolean persist) {
+        this.freeStackLinked = false;
+        this.freeStackBottomRatio = -1.0f;
+        this.freeStackCenterXRatio = -1.0f;
+        this.freeStackGapDp = 0.0f;
+        this.pendingForceAnchorCapture = false;
+        if (this.handler != null) {
+            this.handler.removeCallbacks(this.freeAnchorTask);
+            this.handler.removeCallbacks(this.captureFreeAnchorTask);
+        }
+        if (!persist || this.prefs == null) {
+            return;
+        }
+        this.prefs.clearFreeStackAnchor();
+    }
+
+    private static int viewWidth(View v) {
+        if (v == null) {
+            return 0;
+        }
+        int w = v.getWidth();
+        return w <= 0 ? v.getMeasuredWidth() : w;
+    }
+
+    private static int viewHeight(View v) {
+        if (v == null) {
+            return 0;
+        }
+        int h = v.getHeight();
+        return h <= 0 ? v.getMeasuredHeight() : h;
+    }
+
+    private static int clampScreenPos(int v, int size, int screen) {
+        return Math.max(0, Math.min(v, Math.max(0, screen - size)));
+    }
+
+    private boolean isSpecsContentComplete() {
+        if (this.lastSpecsData == null || this.specRows == null || this.specRows.length < 3 || this.specRows[1] == null || this.specRows[2] == null || this.specRows[1].getVisibility() != 0 || this.specRows[2].getVisibility() != 0) {
+            return false;
+        }
+        boolean hasBitrate = (this.lastSpecsData.line2 == null || this.lastSpecsData.line2.isEmpty()) ? false : true;
+        boolean hasCodec = (this.lastSpecsData.line3 == null || this.lastSpecsData.line3.isEmpty()) ? false : true;
+        return hasBitrate && hasCodec;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void maybeCaptureFreeStackAnchor(boolean force) {
+        if (this.prefs == null || this.prefs.corner() != -1 || this.prefs.stackCorner() >= 0 || this.container == null || this.lp == null || this.specsContainer == null || this.specsLp == null || this.container.getVisibility() != 0 || this.specsContainer.getVisibility() != 0) {
+            return;
+        }
+        if (force || isSpecsContentComplete()) {
+            int mainW = viewWidth(this.container);
+            int mainH = viewHeight(this.container);
+            int specW = viewWidth(this.specsContainer);
+            int specH = viewHeight(this.specsContainer);
+            int sw = screenWidth();
+            int ush = usableHeight();
+            if (mainW <= 0 || mainH <= 0 || specW <= 0 || specH <= 0 || sw <= 0 || ush <= 0) {
+                return;
+            }
+            int mainSx = this.lp.x + this.trafficOriginX;
+            int mainSy = this.lp.y + this.trafficOriginY;
+            int specSx = this.specsLp.x + this.specsOriginX;
+            int specSy = this.specsLp.y + this.specsOriginY;
+            int gap = specSy - (mainSy + mainH);
+            if (gap < (-dp(8.0f)) || gap > dp(36.0f)) {
+                return;
+            }
+            float mainCx = mainSx + (mainW / 2.0f);
+            float specCx = specSx + (specW / 2.0f);
+            float tol = Math.max(dp(16.0f), sw * 0.04f);
+            if (Math.abs(mainCx - specCx) > tol) {
+                return;
+            }
+            float density = getResources().getDisplayMetrics().density;
+            if (density <= 0.0f) {
+                density = 1.0f;
+            }
+            this.freeStackLinked = true;
+            this.freeStackBottomRatio = clamp01((specSy + specH) / (float) ush);
+            this.freeStackCenterXRatio = clamp01(((mainCx + specCx) / 2.0f) / sw);
+            this.freeStackGapDp = gap / density;
+            this.prefs.setFreeStackAnchor(this.freeStackBottomRatio, this.freeStackCenterXRatio, this.freeStackGapDp);
         }
     }
 
-    // ---------------------------------------------------------------- 生命周期
+    /* JADX INFO: Access modifiers changed from: private */
+    public void applyFreeStackAnchor() {
+        if (!this.freeStackLinked || this.applyingFreeAnchor || this.prefs == null || this.prefs.corner() != -1 || this.prefs.stackCorner() >= 0 || this.container == null || this.lp == null) {
+            return;
+        }
+        int sw = screenWidth();
+        int sh = screenHeight();
+        int ush = usableHeight();
+        int mainW = viewWidth(this.container);
+        int mainH = viewHeight(this.container);
+        if (sw <= 0 || sh <= 0 || ush <= 0 || mainW <= 0 || mainH <= 0) {
+            return;
+        }
+        boolean specVisible = (this.specsContainer == null || this.specsLp == null || this.specsContainer.getVisibility() != 0) ? false : true;
+        int specW = 0;
+        int specH = 0;
+        if (specVisible) {
+            specW = viewWidth(this.specsContainer);
+            specH = viewHeight(this.specsContainer);
+            if (specW <= 0 || specH <= 0) {
+                return;
+            }
+        }
+        int bottom = Math.round(this.freeStackBottomRatio * ush);
+        bottom = Math.max(0, Math.min(bottom, ush));
+        int cx = Math.round(this.freeStackCenterXRatio * sw);
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0.0f) {
+            density = 1.0f;
+        }
+        int gap = Math.round(this.freeStackGapDp * density);
+        int trafficY = bottom - mainH;
+        int specX = 0;
+        int specY = 0;
+        if (specVisible) {
+            int specY2 = bottom - specH;
+            trafficY = (specY2 - gap) - mainH;
+            specY = specY2;
+        }
+        int trafficX = clampScreenX(Math.round(cx - (mainW / 2.0f)), mainW);
+        int trafficY2 = clampScreenY(trafficY, mainH);
+        if (specVisible) {
+            specX = clampScreenX(Math.round(cx - (specW / 2.0f)), specW);
+            specY = clampScreenY(specY, specH);
+        }
+        int newMainLpX = trafficX - this.trafficOriginX;
+        int newMainLpY = trafficY2 - this.trafficOriginY;
+        int newSpecLpX = specX - this.specsOriginX;
+        int newSpecLpY = specY - this.specsOriginY;
+        boolean mainChanged = (this.lp.x == newMainLpX && this.lp.y == newMainLpY) ? false : true;
+        boolean specChanged = specVisible && !(this.specsLp.x == newSpecLpX && this.specsLp.y == newSpecLpY);
+        this.applyingFreeAnchor = true;
+        try {
+            if (mainChanged) {
+                this.lp.gravity = 8388659;
+                this.lp.x = newMainLpX;
+                this.lp.y = newMainLpY;
+                pushLayout();
+            }
+            if (specChanged) {
+                this.specsLp.gravity = 8388659;
+                this.specsLp.x = newSpecLpX;
+                this.specsLp.y = newSpecLpY;
+                pushSpecsLayout();
+            }
+        } catch (Throwable th) {
+            this.applyingFreeAnchor = false;
+            throw th;
+        }
+        this.applyingFreeAnchor = false;
+        if (sw > 0 && ush > 0) {
+            this.freeXR = clamp01(trafficX / (float) sw);
+            this.freeYR = clamp01(trafficY2 / (float) ush);
+            if (specVisible) {
+                this.specsFreeXR = clamp01(specX / (float) sw);
+                this.specsFreeYR = clamp01(specY / (float) ush);
+            }
+        }
+        if (mainChanged || specChanged) {
+            updateTrafficAlignment();
+            updateSpecsAlignment();
+        }
+    }
 
-    /** 用户在设置页主动开启：失败会直接回写为关闭，不做后台重试 */
+    /* JADX INFO: Access modifiers changed from: private */
+    public void clearStackMode() {
+        if (this.prefs != null) {
+            if (this.prefs.stackCorner() >= 0) {
+                this.prefs.setStackCorner(-1);
+                this.handler.removeCallbacks(this.stackReflowTask);
+            }
+            clearFreeStackAnchor(true);
+        }
+    }
+
     public static void start(Context ctx) {
         startInternal(ctx, false, true);
     }
 
-    /**
-     * @param delayAfterBoot 开机 / 系统兜底拉起：延迟 8 秒等窗口服务就绪，失败自动退避重试
-     */
     public static void start(Context ctx, boolean delayAfterBoot) {
         startInternal(ctx, delayAfterBoot, false);
     }
 
     private static void startInternal(Context ctx, boolean delayAfterBoot, boolean fromUser) {
-        Intent i = new Intent(ctx, OverlayService.class);
+        Intent i = new Intent(ctx, (Class<?>) OverlayService.class);
         i.setAction(ACTION_START);
         i.putExtra(EXTRA_DELAY, delayAfterBoot);
         i.putExtra(EXTRA_FROM_USER, fromUser);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= 26) {
             try {
                 ctx.startForegroundService(i);
                 return;
-            } catch (Throwable t) {
-                // 个别 ROM 会拦后台启动前台服务；退回普通 startService 再试一次，
-                // 成不成由系统决定，失败时由调用方静默处理
+            } catch (Throwable th) {
             }
         }
         try {
             ctx.startService(i);
-        } catch (Throwable ignored) {
+        } catch (Throwable th2) {
         }
     }
 
     public static void stop(Context ctx) {
-        // 开机重试等待期间 running 还是 false，但服务实例还在，也要把 STOP 发进去
-        if (!running && sInstance == null) return;
-        Intent i = new Intent(ctx, OverlayService.class);
-        i.setAction(ACTION_STOP);
-        ctx.startService(i);
+        if (running || sInstance != null) {
+            Intent i = new Intent(ctx, (Class<?>) OverlayService.class);
+            i.setAction(ACTION_STOP);
+            ctx.startService(i);
+        }
     }
 
-    /** 服务实例是否还在（运行中或正在等待重试） */
     static boolean hasInstance() {
         return sInstance != null;
     }
 
-    static String liveUpRate() { return sLiveUpRate; }
-    static String liveDownRate() { return sLiveDownRate; }
-    static ScreenInfoSampler.SpecsData liveSpecsData() { return sLiveSpecsData; }
-    static ScreenInfoSampler.Snapshot liveSpecsSnapshot() { return sLiveSnapshot; }
+    static String liveUpRate() {
+        return sLiveUpRate;
+    }
 
-    /** 设置页在前台时注册，悬浮窗每次刷新快照后立即同步主预览，避免两边各自计时错开 */
+    static String liveDownRate() {
+        return sLiveDownRate;
+    }
+
+    static ScreenInfoSampler.SpecsData liveSpecsData() {
+        return sLiveSpecsData;
+    }
+
+    static ScreenInfoSampler.Snapshot liveSpecsSnapshot() {
+        return sLiveSnapshot;
+    }
+
     static void setLivePreviewListener(Runnable listener) {
         sLivePreviewListener = listener;
     }
 
     private static void notifyLivePreview() {
         Runnable listener = sLivePreviewListener;
-        if (listener != null) listener.run();
-    }
-
-    /**
-     * 兜底拉起：无障碍服务在系统窗口变化 / 连接成功时调用。
-     * 开机广播被 ROM 拦截、或应用在开机阶段被清掉时，只要无障碍服务还活着，
-     * 等桌面或任意窗口出现就把悬浮窗服务重新拉起来。
-     * 用户手动关闭的不会拉（prefs.enabled() 为 false）。
-     */
-    static void reviveIfNeeded(Context ctx) {
-        if (ctx == null || !RevivalSetup.supportsKeepAlive()
-                || running || sInstance != null) return;
-        long now = SystemClock.elapsedRealtime();
-        if (now - sLastReviveAt < REVIVE_INTERVAL_MS) return;
-        Prefs p = new Prefs(ctx);
-        if (!p.anyOverlayEnabled() || !Compat.canShowOverlay(ctx)) return;
-        // 刚开机时尊重「开机自启」开关；过了开机阶段的中断恢复不受它限制
-        if (!p.autoStart() && now < BOOT_WINDOW_MS) return;
-        sLastReviveAt = now;
-        try {
-            start(ctx, true);
-        } catch (Throwable ignored) {
-            // 后台启动前台服务被 ROM 拦截时忽略，下次窗口变化还会再试
+        if (listener != null) {
+            listener.run();
         }
     }
 
-    /** 无障碍服务在系统里是开启状态，且当前系统版本支持无障碍悬浮窗层 */
-    private boolean hasAccessibilityHost() {
-        return OverlayAccessibilityService.isEnabled(this)
-                && OverlayAccessibilityService.supportsAccessibilityOverlay();
+    static void reviveIfNeeded(Context ctx) {
+        if (ctx == null || !RevivalSetup.supportsKeepAlive() || running || sInstance != null) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - sLastReviveAt < 8000) {
+            return;
+        }
+        Prefs p = new Prefs(ctx);
+        if (!p.anyOverlayEnabled() || !Compat.canShowOverlay(ctx)) {
+            return;
+        }
+        if (p.autoStart() || now >= BOOT_WINDOW_MS) {
+            sLastReviveAt = now;
+            try {
+                start(ctx, true);
+            } catch (Throwable th) {
+            }
+        }
     }
 
-    /**
-     * 后台/开机场景挂窗失败后的统一处理：
-     * 退避重试（4s 起步、每次 +1s、封顶 15s，共 40 次约 8 分钟）；
-     * 重试用完后不再死循环——没有无障碍兜底时回写关闭并停止，
-     * 无障碍开着但服务一直没连上时保留 enabled 停掉，等窗口事件/重新打开 App 再拉起。
-     */
-    private void handleStartFailure() {
-        if (!prefs.anyOverlayEnabled()) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public boolean hasAccessibilityHost() {
+        return OverlayAccessibilityService.isEnabled(this) && OverlayAccessibilityService.supportsAccessibilityOverlay();
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void handleStartFailure() {
+        if (!this.prefs.anyOverlayEnabled()) {
             stopSelf();
             return;
         }
-        if (retryCount < MAX_RETRY) {
-            retryCount++;
-            scheduleStart(Math.min(RETRY_MAX_DELAY_MS,
-                    RETRY_MIN_DELAY_MS + (retryCount - 1) * 1000L));
-            return;
+        if (this.retryCount < MAX_RETRY) {
+            this.retryCount++;
+            scheduleStart(Math.min(RETRY_MAX_DELAY_MS, (((long) (this.retryCount - 1)) * 1000) + RETRY_MIN_DELAY_MS));
+        } else {
+            if (!hasAccessibilityHost()) {
+                this.prefs.setEnabled(false);
+                this.prefs.setShowSpecs(false);
+            }
+            stopSelf();
         }
-        if (!hasAccessibilityHost()) {
-            prefs.setEnabled(false);
-            prefs.setShowSpecs(false);
-        }
-        stopSelf();
     }
 
-    private void scheduleStart(long delayMs) {
-        handler.removeCallbacks(startOverlayTask);
-        startPending = true;
-        handler.postDelayed(startOverlayTask, delayMs);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void scheduleStart(long delayMs) {
+        this.handler.removeCallbacks(this.startOverlayTask);
+        this.startPending = true;
+        this.handler.postDelayed(this.startOverlayTask, delayMs);
     }
 
-    // ---------------------------------------------------------------- 设置页联动
-
-    /** 设置页方向微调，返回 false 表示悬浮窗没在运行 */
-    public static boolean nudgeByDp(int dxDp, int dyDp) {
-        final OverlayService s = sInstance;
-        if (s == null || s.container == null) return false;
-        s.handler.post(new Runnable() {
-            @Override
+    public static boolean nudgeByDp(final int dxDp, final int dyDp) {
+        OverlayService s = sInstance;
+        if (s == null || s.container == null) {
+            return false;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.10
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.prefs == null || s.prefs.locked()) return;
+                if (s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.moveBy(s.dp(dxDp), s.dp(dyDp));
             }
         });
         return true;
     }
 
-    /** 设置页四角按钮：立即套用对应角落，不等 1 秒轮询 */
     static void applyCornerNow(final int corner) {
-        final OverlayService s = sInstance;
-        if (s == null || s.container == null) return;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null || s.container == null) {
+            return;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.11
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.container == null || s.prefs == null || s.prefs.locked()) return;
+                if (s.container == null || s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.clearStackMode();
                 s.lastCorner = corner;
                 s.applyPositionParams();
@@ -577,247 +763,251 @@ public class OverlayService extends Service {
         });
     }
 
-    /** 设置页「居中」，返回 false 表示悬浮窗没在运行 */
     public static boolean moveToCenter() {
-        final OverlayService s = sInstance;
-        if (s == null || s.container == null) return false;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null || s.container == null) {
+            return false;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.12
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.prefs == null || s.prefs.locked()) return;
+                if (s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.centerOnScreen();
             }
         });
         return true;
     }
 
-    /** 设置页方向微调（画面信息悬浮窗），返回 false 表示画面信息窗未开启 */
-    public static boolean nudgeSpecsByDp(int dxDp, int dyDp) {
-        final OverlayService s = sInstance;
-        if (s == null || s.specsContainer == null || s.specsLp == null) return false;
-        s.handler.post(new Runnable() {
-            @Override
+    public static boolean nudgeSpecsByDp(final int dxDp, final int dyDp) {
+        OverlayService s = sInstance;
+        if (s == null || s.specsContainer == null || s.specsLp == null) {
+            return false;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.13
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.specsContainer == null || s.specsLp == null
-                        || s.prefs == null || s.prefs.locked()) return;
+                if (s.specsContainer == null || s.specsLp == null || s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.moveSpecsBy(s.dp(dxDp), s.dp(dyDp));
             }
         });
         return true;
     }
 
-    /** 设置页四角按钮（画面信息悬浮窗），返回 false 表示画面信息窗未开启 */
     public static boolean moveSpecsToCorner(final int corner) {
-        final OverlayService s = sInstance;
-        if (s == null || s.specsContainer == null || s.specsLp == null) return false;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null || s.specsContainer == null || s.specsLp == null) {
+            return false;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.14
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.specsContainer == null || s.specsLp == null
-                        || s.prefs == null || s.prefs.locked()) return;
+                if (s.specsContainer == null || s.specsLp == null || s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.snapSpecsToCorner(corner);
             }
         });
         return true;
     }
 
-    /** 设置页「居中」（画面信息悬浮窗），返回 false 表示画面信息窗未开启 */
     public static boolean moveSpecsToCenter() {
-        final OverlayService s = sInstance;
-        if (s == null || s.specsContainer == null || s.specsLp == null) return false;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null || s.specsContainer == null || s.specsLp == null) {
+            return false;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.15
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.specsContainer == null || s.specsLp == null
-                        || s.prefs == null || s.prefs.locked()) return;
+                if (s.specsContainer == null || s.specsLp == null || s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.centerSpecsOnScreen();
             }
         });
         return true;
     }
 
-    /**
-     * 一键默认排版：按默认合并样式把流量悬浮窗和画面信息悬浮窗排到右下角，
-     * 两窗以共同中心线水平居中对齐；窗口宽度或内容变化时自动重排并保持居中。
-     */
     public static boolean smartArrangeSpecs() {
-        final OverlayService s = sInstance;
-        if (s == null || s.container == null || s.specsContainer == null) return false;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null || s.container == null || s.specsContainer == null) {
+            return false;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.16
+            @Override // java.lang.Runnable
             public void run() {
-                if (s.container == null || s.specsContainer == null
-                        || s.specsLp == null || s.prefs == null) return;
-                if (s.prefs.locked()) return;
+                if (s.container == null || s.specsContainer == null || s.specsLp == null || s.prefs == null || s.prefs.locked()) {
+                    return;
+                }
                 s.arrangeSpecsSmart();
             }
         });
         return true;
     }
 
-    /** 外部事件（显示模式切换、播放器广播/会话变化）触发的立即刷新 */
     static void requestSpecsRefresh() {
-        final OverlayService s = sInstance;
-        if (s == null) return;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null) {
+            return;
+        }
+        if (s.specsRefreshQueued) {
+            return;
+        }
+        s.specsRefreshQueued = true;
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.17
+            @Override // java.lang.Runnable
             public void run() {
-                if (sInstance != s || s.prefs == null) return;
-                s.syncAllNow();
-                if (s.running && s.specsContainer != null && s.prefs.showSpecs()) {
-                    s.applySpecsStyle();
-                    if (s.prefs.stackCorner() >= 0) {
-                        s.scheduleStackReflow();
-                    } else {
-                        s.applySpecsPosition();
-                        s.pushSpecsLayout();
-                    }
-                    s.updateSpecs();
+                s.specsRefreshQueued = false;
+                if (OverlayService.sInstance != s || s.prefs == null || !running) {
+                    return;
                 }
+                s.syncAllNow();
             }
         });
     }
 
-    @Override
+    @Override // android.app.Service
     public void onCreate() {
         super.onCreate();
         sInstance = this;
-        prefs = new Prefs(this);
+        this.prefs = new Prefs(this);
+        loadFreeStackAnchor();
         ShizukuController.init(this);
         TrafficSplitTracker.ensureStarted(this);
-        specsSampler = new ScreenInfoSampler(this);
-        specsSampler.start(handler, new Runnable() {
-            @Override
+        this.specsSampler = new ScreenInfoSampler(this);
+        this.specsSampler.start(this.handler, new Runnable() { // from class: com.tv.overlay.OverlayService.18
+            @Override // java.lang.Runnable
             public void run() {
-                requestSpecsRefresh();
+                OverlayService.requestSpecsRefresh();
             }
         });
-        wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        this.wm = (WindowManager) getSystemService("window");
+        this.touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         refreshScreenSize();
         startAsForeground();
-        // 确保同步保活账号已注册（Android 6.0+）；旧系统同时清理遗留账号
         RevivalSetup.ensureSync(this);
-        // 后台进程存活期间持续监听无障碍启用列表（仅 Android 6.0+）
         OverlayAccessibilityService.watchEnabledList(this);
-        // 待机/息屏时先摘掉窗口，避免被小米电视当作“后台系统窗口”强停
         try {
             IntentFilter sf = new IntentFilter();
-            sf.addAction(Intent.ACTION_SCREEN_OFF);
-            sf.addAction(Intent.ACTION_SCREEN_ON);
-            sf.addAction(Intent.ACTION_USER_PRESENT);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(screenStateReceiver, sf, Context.RECEIVER_NOT_EXPORTED);
+            sf.addAction("android.intent.action.SCREEN_OFF");
+            sf.addAction("android.intent.action.SCREEN_ON");
+            sf.addAction("android.intent.action.USER_PRESENT");
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(this.screenStateReceiver, sf, 4);
             } else {
-                registerReceiver(screenStateReceiver, sf);
+                registerReceiver(this.screenStateReceiver, sf);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable th) {
         }
     }
 
-    @Override
+    @Override // android.app.Service
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
-
         if (ACTION_STOP.equals(action)) {
-            // 开关状态由设置页写入；这里只负责停掉服务，避免误关另一个悬浮窗
-            startPending = false;
-            handler.removeCallbacks(startOverlayTask);
+            this.startPending = false;
+            this.handler.removeCallbacks(this.startOverlayTask);
             stopSelf();
-            return START_NOT_STICKY;
+            return 2;
         }
-
-        if (!prefs.anyOverlayEnabled()) {
+        if (!this.prefs.anyOverlayEnabled()) {
             stopSelf();
-            return START_NOT_STICKY;
+            return 2;
         }
-
         boolean delayed = intent != null && intent.getBooleanExtra(EXTRA_DELAY, false);
-        userStart = intent != null && intent.getBooleanExtra(EXTRA_FROM_USER, false);
+        this.userStart = intent != null && intent.getBooleanExtra(EXTRA_FROM_USER, false);
         if (!running) {
-            if (userStart) {
-                // 用户主动开启：立刻尝试，不受开机重试计时影响
-                handler.removeCallbacks(startOverlayTask);
-                startPending = false;
-                retryCount = 0;
-                startOverlayTask.run();
-                if (!running && !startPending) return START_NOT_STICKY;
-            } else if (delayed) {
-                // 已经在等开机首启/重试就不要重置计时器，避免把马上要成功的尝试又往后推
-                if (!startPending) {
-                    retryCount = 0;
-                    scheduleStart(BOOT_FIRST_DELAY_MS);
+            if (this.userStart) {
+                this.handler.removeCallbacks(this.startOverlayTask);
+                this.startPending = false;
+                this.retryCount = 0;
+                this.startOverlayTask.run();
+                if (!running && !this.startPending) {
+                    return 2;
                 }
-            } else if (!startPending) {
-                // START_STICKY 被系统重建（intent 为 null）等情况：立即尝试，失败会进入退避重试
-                startOverlayTask.run();
-                if (!running && !startPending) return START_NOT_STICKY;
+            } else if (delayed) {
+                if (!this.startPending) {
+                    this.retryCount = 0;
+                    scheduleStart(8000L);
+                }
+            } else if (!this.startPending) {
+                this.startOverlayTask.run();
+                if (!running && !this.startPending) {
+                    return 2;
+                }
             }
         } else {
             syncAllNow();
         }
-        return START_STICKY;
+        return 1;
     }
 
-    @Override
+    @Override // android.app.Service
     public void onDestroy() {
         running = false;
-        startPending = false;
-        detachedView = null;
-        if (specsSampler != null) specsSampler.stop();
-        if (!AppUsageActivity.isActive) TrafficSplitTracker.stop();
+        this.startPending = false;
+        this.detachedView = null;
+        if (this.specsSampler != null) {
+            this.specsSampler.stop();
+        }
+        if (!AppUsageActivity.isActive) {
+            TrafficSplitTracker.stop();
+        }
         try {
-            unregisterReceiver(screenStateReceiver);
-        } catch (Throwable ignored) {
+            unregisterReceiver(this.screenStateReceiver);
+        } catch (Throwable th) {
         }
-        handler.removeCallbacksAndMessages(null);
-        if (sInstance == this) sInstance = null;
-        WindowManager w = hostWm != null ? hostWm : wm;
-        if (container != null && w != null) {
+        this.handler.removeCallbacksAndMessages(null);
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        WindowManager w = this.hostWm != null ? this.hostWm : this.wm;
+        if (this.container != null && w != null) {
             try {
-                w.removeView(container);
-            } catch (Throwable ignored) {
+                w.removeView(this.container);
+            } catch (Throwable th2) {
             }
-            container = null;
+            this.container = null;
         }
-        if (specsContainer != null && w != null) {
+        if (this.specsContainer != null && w != null) {
             try {
-                w.removeView(specsContainer);
-            } catch (Throwable ignored) {
+                w.removeView(this.specsContainer);
+            } catch (Throwable th3) {
             }
         }
-        specsContainer = null;
-        specsLp = null;
-        specRows = null;
-        lastSpecsData = null;
-        lastSpecsKey = "";
+        this.specsContainer = null;
+        this.specsLp = null;
+        this.specRows = null;
+        this.lastSpecsData = null;
+        this.lastSpecsKey = "";
         sLiveUpRate = null;
         sLiveDownRate = null;
         sLiveSpecsData = null;
         sLiveSnapshot = null;
-        hostWm = null;
-        usingAccessibility = false;
+        this.hostWm = null;
+        this.usingAccessibility = false;
         super.onDestroy();
     }
 
-    // ---------------------------------------------------------------- 无障碍宿主联动
-
-    /**
-     * 无障碍服务已连接。如果悬浮窗已经在跑但还挂在普通窗口层上，拆掉重建到
-     * 无障碍窗口层；之前因为等连接没起来的，这里再拉一次。
-     */
     static void onAccessibilityConnected() {
-        final OverlayService s = sInstance;
-        if (s == null) return;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null) {
+            return;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.19
+            @Override // java.lang.Runnable
             public void run() {
-                if (sInstance != s) return;
-                if (!s.running) {
+                if (OverlayService.sInstance != s) {
+                    return;
+                }
+                if (!OverlayService.running) {
                     if (s.prefs.anyOverlayEnabled()) {
-                        // 无障碍刚连上：不管之前是在等开机首启还是退避重试，都尽快再挂一次
                         s.retryCount = 0;
                         s.scheduleStart(300L);
+                        return;
                     }
                     return;
                 }
@@ -828,1057 +1018,1188 @@ public class OverlayService extends Service {
         });
     }
 
-    /**
-     * 无障碍服务被关闭或断开。还在无障碍层上的悬浮窗回落到普通悬浮窗；
-     * 没有普通悬浮窗权限就只能停掉（保留 enabled 状态，方便重新开启无障碍后恢复）。
-     */
     static void onAccessibilityDisconnected() {
-        final OverlayService s = sInstance;
-        if (s == null) return;
-        s.handler.post(new Runnable() {
-            @Override
+        OverlayService s = sInstance;
+        if (s == null) {
+            return;
+        }
+        s.handler.post(new Runnable() { // from class: com.tv.overlay.OverlayService.20
+            @Override // java.lang.Runnable
             public void run() {
-                if (sInstance != s || !s.running) return;
-                if (s.container == null && s.specsContainer == null) return;
-                if (!s.usingAccessibility) return;
-                if (!Compat.canDrawOverlays(s)) {
-                    // 没有普通悬浮窗权限（澎湃OS 推荐把 SYSTEM_ALERT_WINDOW 设为 default）：
-                    // 只能先停掉，但保留 enabled —— 用户重新开启无障碍服务、或系统重新绑定后，
-                    // onServiceConnected 会自动把悬浮窗拉回来，不用再去设置页手动开关一次
-                    s.stopSelf();
+                if (OverlayService.sInstance != s || !OverlayService.running) {
                     return;
                 }
-                s.rebuildOverlay();
+                if (!(s.container == null && s.specsContainer == null) && s.usingAccessibility) {
+                    if (!Compat.canDrawOverlays(s)) {
+                        s.stopSelf();
+                    } else {
+                        s.rebuildOverlay();
+                    }
+                }
             }
         });
     }
 
-    /** 换一个窗口宿主重建悬浮窗（普通窗口 <-> 无障碍窗口） */
-    private void rebuildOverlay() {
-        WindowManager w = hostWm != null ? hostWm : wm;
-        if (container != null && w != null) {
-            removeViewNow(w, container);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void rebuildOverlay() {
+        WindowManager w = this.hostWm != null ? this.hostWm : this.wm;
+        if (this.container != null && w != null) {
+            removeViewNow(w, this.container);
         }
-        if (specsContainer != null && w != null) {
-            removeViewNow(w, specsContainer);
+        if (this.specsContainer != null && w != null) {
+            removeViewNow(w, this.specsContainer);
         }
-        handler.removeCallbacks(reattachTask);
-        detachedView = null;
-        container = null;
-        row = null;
-        lp = null;
-        tvDown = null;
-        tvUp = null;
-        specsContainer = null;
-        specsLp = null;
-        specRows = null;
-        lastSpecsData = null;
-        lastSpecsKey = "";
-        hostWm = null;
-        usingAccessibility = false;
-        usingUiHost = false;
-        hostToken = null;
+        this.handler.removeCallbacks(this.reattachTask);
+        this.handler.removeCallbacks(this.stackReflowTask);
+        this.handler.removeCallbacks(this.freeAnchorTask);
+        this.handler.removeCallbacks(this.captureFreeAnchorTask);
+        this.detachedView = null;
+        this.container = null;
+        this.row = null;
+        this.lp = null;
+        this.tvDown = null;
+        this.tvUp = null;
+        this.specsContainer = null;
+        this.specsLp = null;
+        this.specRows = null;
+        this.lastSpecsData = null;
+        this.lastSpecsKey = "";
+        this.specsLayoutValid = false;
+        this.lastSpecsLayoutW = 0;
+        this.lastSpecsLayoutH = 0;
+        this.specsSampleFailures = 0;
+        this.specsRefreshQueued = false;
+        this.trafficOriginX = 0;
+        this.trafficOriginY = 0;
+        this.specsOriginX = 0;
+        this.specsOriginY = 0;
+        this.stackReflowing = false;
+        this.applyingFreeAnchor = false;
+        this.hostWm = null;
+        this.usingAccessibility = false;
+        this.usingUiHost = false;
+        this.hostToken = null;
         if (!addOverlay()) {
-            // 重建失败：先标记为未运行，再按启动失败处理（开机阶段退避重试，否则回写关闭）
             running = false;
-            handler.removeCallbacks(ticker);
+            this.handler.removeCallbacks(this.ticker);
             handleStartFailure();
         }
     }
 
-    @Override
+    @Override // android.app.Service, android.content.ComponentCallbacks
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         refreshScreenSize();
         forceRefresh();
-        handler.postDelayed(new Runnable() {
-            @Override
+        this.handler.postDelayed(new Runnable() { // from class: com.tv.overlay.OverlayService.21
+            @Override // java.lang.Runnable
             public void run() {
-                if (prefs == null) return;
-                boolean stacked = prefs.stackCorner() >= 0 && container != null && lp != null
-                        && specsContainer != null && specsLp != null;
-                if (stacked) {
-                    scheduleStackReflow();
+                if (OverlayService.this.prefs == null) {
                     return;
                 }
-                if (prefs.enabled() && container != null && lp != null) {
-                    applyPositionParams();
-                    pushLayout();
+                boolean stacked = (OverlayService.this.prefs.stackCorner() < 0 || OverlayService.this.container == null || OverlayService.this.lp == null || OverlayService.this.specsContainer == null || OverlayService.this.specsLp == null) ? false : true;
+                if (stacked) {
+                    OverlayService.this.scheduleStackReflow();
+                    return;
                 }
-                if (prefs.showSpecs() && specsContainer != null && specsLp != null) {
-                    applySpecsPosition();
-                    pushSpecsLayout();
+                if (OverlayService.this.prefs.enabled() && OverlayService.this.container != null && OverlayService.this.lp != null) {
+                    OverlayService.this.applyPositionParams();
+                    OverlayService.this.pushLayout();
+                }
+                if (OverlayService.this.prefs.showSpecs() && OverlayService.this.specsContainer != null && OverlayService.this.specsLp != null) {
+                    OverlayService.this.applySpecsPosition();
+                    OverlayService.this.pushSpecsLayout();
                 }
             }
         }, 200L);
     }
 
-    @Override
+    @Override // android.app.Service
     public IBinder onBind(Intent intent) {
         return null;
     }
 
-    // ---------------------------------------------------------------- 屏幕尺寸
-
-    /**
-     * 取整块屏幕的真实像素尺寸。
-     * 悬浮窗是 FLAG_LAYOUT_IN_SCREEN 的 overlay，坐标系就是整个 display，
-     * 用应用可用区域去夹取会让右下角差出系统装饰那一截。
-     */
     private void refreshScreenSize() {
         DisplayMetrics dm = new DisplayMetrics();
         boolean ok = false;
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+        if (Build.VERSION.SDK_INT >= 30 && this.wm != null) {
             try {
-                Rect b = wm.getMaximumWindowMetrics().getBounds();
+                Rect b = this.wm.getMaximumWindowMetrics().getBounds();
                 if (b.width() > 0 && b.height() > 0) {
                     dm.widthPixels = b.width();
                     dm.heightPixels = b.height();
                     ok = true;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable th) {
             }
         }
-
-        if (!ok && wm != null) {
+        if (!ok && this.wm != null) {
             try {
-                Display d = wm.getDefaultDisplay();
+                Display d = this.wm.getDefaultDisplay();
                 if (d != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-                        d.getRealMetrics(dm);   // API 17+：含状态栏/导航栏的整块屏幕
+                    if (Build.VERSION.SDK_INT >= 17) {
+                        d.getRealMetrics(dm);
                     } else {
-                        d.getMetrics(dm);       // 4.0~4.2 只有这个，电视上一般就是全屏
+                        d.getMetrics(dm);
                     }
                     ok = dm.widthPixels > 0 && dm.heightPixels > 0;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable th2) {
             }
         }
-
         if (!ok) {
             dm = getResources().getDisplayMetrics();
         }
-        screenW = dm.widthPixels;
-        screenH = dm.heightPixels;
+        this.screenW = dm.widthPixels;
+        this.screenH = dm.heightPixels;
     }
 
     private int screenWidth() {
-        if (screenW <= 0) refreshScreenSize();
-        if (screenW <= 0) screenW = getResources().getDisplayMetrics().widthPixels;
-        return screenW;
+        if (this.screenW <= 0) {
+            refreshScreenSize();
+        }
+        if (this.screenW <= 0) {
+            this.screenW = getResources().getDisplayMetrics().widthPixels;
+        }
+        return this.screenW;
     }
 
     private int screenHeight() {
-        if (screenH <= 0) refreshScreenSize();
-        if (screenH <= 0) screenH = getResources().getDisplayMetrics().heightPixels;
-        return screenH;
-    }
-
-    // ---------------------------------------------------------------- 悬浮窗构建
-
-    private int dp(float v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
-                getResources().getDisplayMetrics()));
-    }
-
-    /** 普通悬浮窗（非无障碍）的窗口类型：Android 8+ 用 APPLICATION_OVERLAY，更早用 PHONE */
-    private static int applicationOverlayType() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
-    }
-
-    private boolean addOverlay() {
-        if (isWindowSuppressed()) {
-            // 受抑制（离开设置页过渡 / 息屏）：服务保持运行，窗口等到抑制结束后重建
-            hostWm = null;
-            usingAccessibility = false;
-            usingUiHost = false;
-            hostToken = null;
-            return prefs.enabled() || prefs.showSpecs();
+        if (this.screenH <= 0) {
+            refreshScreenSize();
         }
-        // 设置页/排行页在前台：挂到 Activity 的 TYPE_APPLICATION_PANEL 子窗口，避免被小米电视当成系统窗口强停
+        if (this.screenH <= 0) {
+            this.screenH = getResources().getDisplayMetrics().heightPixels;
+        }
+        return this.screenH;
+    }
+
+    private int usableHeight() {
+        return Math.max(1, screenHeight());
+    }
+
+    
+
+    private int clampScreenX(int x, int w) {
+        return Math.max(0, Math.min(x, Math.max(0, screenWidth() - w)));
+    }
+
+    private int clampScreenY(int y, int h) {
+        return Math.max(0, Math.min(y, Math.max(0, usableHeight() - h)));
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public int dp(float v) {
+        return Math.round(TypedValue.applyDimension(1, v, getResources().getDisplayMetrics()));
+    }
+
+    private static int applicationOverlayType() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            return 2038;
+        }
+        return 2002;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public boolean addOverlay() {
+        if (isWindowSuppressed()) {
+            this.hostWm = null;
+            this.usingAccessibility = false;
+            this.usingUiHost = false;
+            this.hostToken = null;
+            return this.prefs.enabled() || this.prefs.showSpecs();
+        }
         if (hasUiHost()) {
-            if (addOverlayOn(sUiHostWm, WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-                    false, true, sUiHostToken)) {
+            if (addOverlayOn(sUiHostWm, 1000, false, true, sUiHostToken)) {
                 return true;
             }
             sUiHostWm = null;
             sUiHostToken = null;
         }
-        // 无障碍服务在线就用无障碍窗口层：小米电视/澎湃OS 会强停后台持有普通悬浮窗
-        // 的应用，但并不动无障碍窗口，而且无障碍层在系统桌面之上。
         OverlayAccessibilityService acc = OverlayAccessibilityService.get();
         boolean accMode = acc != null && OverlayAccessibilityService.supportsAccessibilityOverlay();
-        WindowManager target = accMode ? acc.overlayWindowManager() : wm;
-        if (target == null) return false;
-        int type = accMode
-                ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                : applicationOverlayType();
+        WindowManager target = accMode ? acc.overlayWindowManager() : this.wm;
+        if (target == null) {
+            return false;
+        }
+        int type = accMode ? 2032 : applicationOverlayType();
         return addOverlayOn(target, type, accMode, false, null);
     }
 
-    private boolean addOverlayOn(WindowManager target, int type, boolean accMode,
-                                 boolean uiHost, IBinder token) {
-        hostWm = target;
-        usingAccessibility = accMode;
-        usingUiHost = uiHost;
-        hostToken = token;
-        boolean added = false;
-        if (prefs.enabled()) {
-            added |= addTrafficOverlay(type);
-        }
-        if (prefs.showSpecs()) {
+    private boolean addOverlayOn(WindowManager target, int type, boolean accMode, boolean uiHost, IBinder token) {
+        this.hostWm = target;
+        this.usingAccessibility = accMode;
+        this.usingUiHost = uiHost;
+        this.hostToken = token;
+        boolean added = this.prefs.enabled() ? false | addTrafficOverlay(type) : false;
+        if (this.prefs.showSpecs()) {
             added |= addSpecsOverlay(type);
         }
         if (!added) {
-            hostWm = null;
-            usingAccessibility = false;
-            usingUiHost = false;
-            hostToken = null;
+            this.hostWm = null;
+            this.usingAccessibility = false;
+            this.usingUiHost = false;
+            this.hostToken = null;
             return false;
         }
-        if (container != null) {
-            lastCorner = prefs.corner();
-            lastTextSize = prefs.textSizeSp();
-            lastShowBg = prefs.showBackground();
-            updateRates();
+        if (this.container != null) {
+            this.lastCorner = this.prefs.corner();
+            this.lastTextSize = this.prefs.textSizeSp();
+            this.lastShowBg = this.prefs.showBackground();
+            renderInitialRates();
         }
-        if (prefs.showSpecs()) updateSpecs();
+        if (this.prefs.showSpecs()) {
+            updateSpecs();
+            return true;
+        }
         return true;
     }
 
-    /** 挂载流量悬浮窗；hostWm / usingAccessibility 由 addOverlay 或运行中的 host 提供 */
     private boolean addTrafficOverlay(int type) {
-        WindowManager target = hostWm != null ? hostWm : wm;
-        if (target == null || container != null) return false;
-
-        container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setGravity(Gravity.CENTER_HORIZONTAL);
-        container.setPadding(dp(10), dp(6), dp(10), dp(6));
-
-        row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-
-        tvDown = buildTextView();
-        tvUp = buildTextView();
-        trafficColW = 0;
-
-        // 上行在左、下行在右
-        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        LinearLayout.LayoutParams downLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        downLp.leftMargin = dp(10);
-        row.addView(tvUp, upLp);
-        row.addView(tvDown, downLp);
-
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        container.addView(row, rowLp);
-
-        // 恒定不可聚焦：不接管遥控器，下层应用按键照常可用
-        lp = newOverlayLayoutParams(type);
-
-        container.setOnTouchListener(new View.OnTouchListener() {
-            @Override
+        WindowManager target = this.hostWm != null ? this.hostWm : this.wm;
+        if (target == null || this.container != null) {
+            return false;
+        }
+        this.container = new LinearLayout(this);
+        this.container.setOrientation(1);
+        this.container.setGravity(1);
+        this.container.setPadding(dp(10.0f), dp(6.0f), dp(10.0f), dp(6.0f));
+        this.row = new LinearLayout(this);
+        this.row.setOrientation(0);
+        this.row.setGravity(16);
+        this.tvDown = buildTextView();
+        this.tvUp = buildTextView();
+        this.trafficColW = 0;
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(-2, -2);
+        LinearLayout.LayoutParams downLp = new LinearLayout.LayoutParams(-2, -2);
+        downLp.leftMargin = dp(10.0f);
+        this.row.addView(this.tvUp, upLp);
+        this.row.addView(this.tvDown, downLp);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-2, -2);
+        this.container.addView(this.row, rowLp);
+        this.lp = newOverlayLayoutParams(type);
+        this.container.setOnTouchListener(new View.OnTouchListener() { // from class: com.tv.overlay.OverlayService.22
+            @Override // android.view.View.OnTouchListener
             public boolean onTouch(View v, MotionEvent event) {
-                return handleTouch(event);
+                return OverlayService.this.handleTouch(event);
             }
         });
-
-        // 字号 / 内边距变化会改变窗口宽高，自由模式下要重新贴边收敛，
-        // 否则贴着右边缘的悬浮窗会因变宽而部分跑出屏幕
-        container.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b,
-                                       int ol, int ot, int or, int ob) {
-                if (container == null || lp == null) return;
-                if (prefs != null && prefs.stackCorner() >= 0) {
-                    if (!stackReflowing) scheduleStackReflow();
+        this.container.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.tv.overlay.OverlayService.23
+            @Override // android.view.View.OnLayoutChangeListener
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (OverlayService.this.container == null || OverlayService.this.lp == null) {
                     return;
                 }
-                boolean sizeChanged = (r - l) != (or - ol) || (b - t) != (ob - ot);
-                if (prefs.corner() != Prefs.CORNER_FREE) {
-                    if (sizeChanged) {
-                        applyPositionParams();
-                        pushLayout();
+                int[] loc = new int[2];
+                v.getLocationOnScreen(loc);
+                OverlayService.this.trafficOriginX = loc[0] - OverlayService.this.lp.x;
+                OverlayService.this.trafficOriginY = loc[1] - OverlayService.this.lp.y;
+                if (OverlayService.this.prefs != null && OverlayService.this.prefs.stackCorner() >= 0) {
+                    if (!OverlayService.this.stackReflowing) {
+                        OverlayService.this.scheduleStackReflow();
+                        return;
                     }
                     return;
                 }
-                int nx = clampX(lp.x);
-                int ny = clampY(lp.y);
-                if (nx != lp.x || ny != lp.y) {
-                    lp.x = nx;
-                    lp.y = ny;
-                    syncFreeRatioFromLp();
-                    pushLayout();
+                boolean sizeChanged = (r - l == or - ol && b - t == ob - ot) ? false : true;
+                if (OverlayService.this.prefs.corner() != -1) {
+                    if (sizeChanged) {
+                        OverlayService.this.applyPositionParams();
+                        OverlayService.this.pushLayout();
+                        return;
+                    }
+                    return;
+                }
+                if (OverlayService.this.freeStackLinked && sizeChanged && !OverlayService.this.applyingFreeAnchor) {
+                    OverlayService.this.applyFreeStackAnchor();
+                    return;
+                }
+                int nx = OverlayService.this.clampX(OverlayService.this.lp.x);
+                int ny = OverlayService.this.clampY(OverlayService.this.lp.y);
+                if (nx != OverlayService.this.lp.x || ny != OverlayService.this.lp.y) {
+                    OverlayService.this.lp.x = nx;
+                    OverlayService.this.lp.y = ny;
+                    OverlayService.this.syncFreeRatioFromLp();
+                    OverlayService.this.pushLayout();
+                }
+                if (sizeChanged) {
+                    OverlayService.this.scheduleCaptureFreeStackAnchor(false);
                 }
             }
         });
-
-        // 窗口被系统/ROM 从 WindowManager 里摘掉时（进程还活着）自动重建
-        container.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
+        this.container.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() { // from class: com.tv.overlay.OverlayService.24
+            @Override // android.view.View.OnAttachStateChangeListener
             public void onViewAttachedToWindow(View v) {
-                if (v == detachedView) detachedView = null;
+                if (v == OverlayService.this.detachedView) {
+                    OverlayService.this.detachedView = null;
+                }
             }
 
-            @Override
+            @Override // android.view.View.OnAttachStateChangeListener
             public void onViewDetachedFromWindow(View v) {
-                if (v != container || !running || !prefs.enabled()) return;
-                detachedView = v;
-                handler.removeCallbacks(reattachTask);
-                handler.postDelayed(reattachTask, 1000L);
+                if (v != OverlayService.this.container || !OverlayService.running || !OverlayService.this.prefs.enabled()) {
+                    return;
+                }
+                OverlayService.this.detachedView = v;
+                OverlayService.this.handler.removeCallbacks(OverlayService.this.reattachTask);
+                OverlayService.this.handler.postDelayed(OverlayService.this.reattachTask, 1000L);
             }
         });
-
-        // 恢复上次保存的自由位置
-        freeXR = prefs.posXRatio();
-        freeYR = prefs.posYRatio();
-
+        this.freeXR = this.prefs.posXRatio();
+        this.freeYR = this.prefs.posYRatio();
+        this.trafficOriginX = 0;
+        this.trafficOriginY = 0;
         refreshScreenSize();
         applyPositionParams();
         applyStyleParams();
-
         try {
-            target.addView(container, lp);
+            target.addView(this.container, this.lp);
+            this.sampler.reset();
+            this.container.post(new Runnable() { // from class: com.tv.overlay.OverlayService.25
+                @Override // java.lang.Runnable
+                public void run() {
+                    if (OverlayService.this.container == null) {
+                        return;
+                    }
+                    if (OverlayService.this.prefs != null && OverlayService.this.prefs.stackCorner() >= 0 && OverlayService.this.specsContainer != null && OverlayService.this.specsLp != null) {
+                        OverlayService.this.scheduleStackReflow();
+                        return;
+                    }
+                    if (OverlayService.this.freeStackLinked && OverlayService.this.prefs != null && OverlayService.this.prefs.corner() == -1 && OverlayService.this.specsContainer != null) {
+                        OverlayService.this.applyFreeStackAnchor();
+                        return;
+                    }
+                    OverlayService.this.applyPositionParams();
+                    OverlayService.this.pushLayout();
+                    if (OverlayService.this.specsContainer != null) {
+                        OverlayService.this.applySpecsPosition();
+                        OverlayService.this.pushSpecsLayout();
+                    }
+                }
+            });
+            return true;
         } catch (Throwable t) {
-            Log.d("TVOverlay", "traffic add failed type=" + type + " uiHost=" + usingUiHost + ": " + t);
-            container = null;
-            row = null;
-            lp = null;
-            tvDown = null;
-            tvUp = null;
-            detachedView = null;
+            Log.d("TVOverlay", "traffic add failed type=" + type + " uiHost=" + this.usingUiHost + ": " + t);
+            this.container = null;
+            this.row = null;
+            this.lp = null;
+            this.tvDown = null;
+            this.tvUp = null;
+            this.detachedView = null;
             return false;
         }
-
-        sampler.reset();
-        // 视图量出宽高后重新套用位置：四角贴边、自由位置再夹一次，避免超出屏幕
-        container.post(new Runnable() {
-            @Override
-            public void run() {
-                if (container == null) return;
-                if (prefs != null && prefs.stackCorner() >= 0
-                        && specsContainer != null && specsLp != null) {
-                    scheduleStackReflow();
-                    return;
-                }
-                applyPositionParams();
-                pushLayout();
-                if (specsContainer != null) {
-                    applySpecsPosition();
-                    pushSpecsLayout();
-                }
-            }
-        });
-        return true;
     }
 
     private WindowManager.LayoutParams newOverlayLayoutParams(int type) {
-        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT);
-        p.gravity = Gravity.TOP | Gravity.START;
-        if (usingUiHost && hostToken != null) {
-            p.token = hostToken;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(-2, -2, type, 808, -3);
+        p.gravity = 8388659;
+        if (this.usingUiHost && this.hostToken != null) {
+            p.token = this.hostToken;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            p.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            p.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        if (Build.VERSION.SDK_INT >= 30) {
+            p.layoutInDisplayCutoutMode = 3;
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            p.layoutInDisplayCutoutMode = 1;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= 30) {
             p.setFitInsetsTypes(0);
         }
         return p;
     }
 
-    /** 画面信息独立悬浮窗：自己的容器、自己的位置，不再挂在网速窗下面 */
     private boolean addSpecsOverlay(int type) {
-        WindowManager target = hostWm != null ? hostWm : wm;
-        if (target == null || specsContainer != null) return false;
-
+        WindowManager target = this.hostWm != null ? this.hostWm : this.wm;
+        if (target == null || this.specsContainer != null) {
+            return false;
+        }
         LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        final TextView[] rows = new TextView[3];
+        c.setOrientation(1);
+        c.setGravity(1);
+        TextView[] rows = new TextView[3];
         for (int i = 0; i < rows.length; i++) {
             TextView tv = buildTextView();
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT);
-            if (i > 0) rowLp.topMargin = dp(4);
-            if (i == 0) tv.setText(R.string.specs_placeholder);
-            else tv.setVisibility(View.GONE);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-2, -2);
+            if (i > 0) {
+                rowLp.topMargin = dp(4.0f);
+            }
+            if (i == 0) {
+                tv.setText(R.string.specs_placeholder);
+            } else {
+                tv.setVisibility(8);
+            }
             c.addView(tv, rowLp);
             rows[i] = tv;
         }
-        specRows = rows;
-
-        c.setOnTouchListener(new View.OnTouchListener() {
-            @Override
+        this.specRows = rows;
+        c.setOnTouchListener(new View.OnTouchListener() { // from class: com.tv.overlay.OverlayService.26
+            @Override // android.view.View.OnTouchListener
             public boolean onTouch(View v, MotionEvent event) {
-                return handleSpecsTouch(event);
+                return OverlayService.this.handleSpecsTouch(event);
             }
         });
-        c.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b,
-                                       int ol, int ot, int or, int ob) {
-                if (v != specsContainer || specsLp == null) return;
-                if (prefs != null && prefs.stackCorner() >= 0) {
-                    if (!stackReflowing) scheduleStackReflow();
+        c.addOnLayoutChangeListener(new View.OnLayoutChangeListener() { // from class: com.tv.overlay.OverlayService.27
+            @Override // android.view.View.OnLayoutChangeListener
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (v != OverlayService.this.specsContainer || OverlayService.this.specsLp == null) {
                     return;
                 }
-                int nx = clampSpecsX(specsLp.x);
-                int ny = clampSpecsY(specsLp.y);
-                if (nx != specsLp.x || ny != specsLp.y) {
-                    specsLp.x = nx;
-                    specsLp.y = ny;
-                    syncSpecsRatioFromLp();
-                    pushSpecsLayout();
+                int[] loc = new int[2];
+                v.getLocationOnScreen(loc);
+                OverlayService.this.specsOriginX = loc[0] - OverlayService.this.specsLp.x;
+                OverlayService.this.specsOriginY = loc[1] - OverlayService.this.specsLp.y;
+                int nw = r - l;
+                int nh = b - t;
+                boolean wasLaidOut = OverlayService.this.specsLayoutValid && OverlayService.this.lastSpecsLayoutW > 0 && OverlayService.this.lastSpecsLayoutH > 0;
+                boolean sizeChanged = wasLaidOut && nw > 0 && nh > 0 && !(nw == OverlayService.this.lastSpecsLayoutW && nh == OverlayService.this.lastSpecsLayoutH);
+                if (nw > 0 && nh > 0) {
+                    OverlayService.this.lastSpecsLayoutW = nw;
+                    OverlayService.this.lastSpecsLayoutH = nh;
+                    OverlayService.this.specsLayoutValid = true;
                 }
-                updateSpecsAlignment();
+                if (OverlayService.this.prefs == null || OverlayService.this.prefs.stackCorner() < 0) {
+                    if (nw <= 0 || nh <= 0 || OverlayService.this.prefs == null || OverlayService.this.prefs.corner() != -1 || !OverlayService.this.freeStackLinked || OverlayService.this.applyingFreeAnchor || (!sizeChanged && wasLaidOut)) {
+                        int nx = OverlayService.this.clampSpecsX(OverlayService.this.specsLp.x);
+                        int ny = OverlayService.this.clampSpecsY(OverlayService.this.specsLp.y);
+                        if (nx != OverlayService.this.specsLp.x || ny != OverlayService.this.specsLp.y) {
+                            OverlayService.this.specsLp.x = nx;
+                            OverlayService.this.specsLp.y = ny;
+                            OverlayService.this.syncSpecsRatioFromLp();
+                            OverlayService.this.pushSpecsLayout();
+                        }
+                        OverlayService.this.updateSpecsAlignment();
+                        if (nw <= 0 || nh <= 0 || OverlayService.this.prefs == null || OverlayService.this.prefs.corner() != -1 || OverlayService.this.freeStackLinked || OverlayService.this.applyingFreeAnchor) {
+                            return;
+                        }
+                        if (sizeChanged || !wasLaidOut) {
+                            OverlayService.this.maybeCaptureFreeStackAnchor(false);
+                            return;
+                        }
+                        return;
+                    }
+                    OverlayService.this.applyFreeStackAnchor();
+                    return;
+                }
+                if (!OverlayService.this.stackReflowing) {
+                    OverlayService.this.scheduleStackReflow();
+                }
             }
         });
-
-        c.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
+        c.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() { // from class: com.tv.overlay.OverlayService.28
+            @Override // android.view.View.OnAttachStateChangeListener
             public void onViewAttachedToWindow(View v) {
-                if (v == detachedView) detachedView = null;
+                if (v == OverlayService.this.detachedView) {
+                    OverlayService.this.detachedView = null;
+                }
             }
 
-            @Override
+            @Override // android.view.View.OnAttachStateChangeListener
             public void onViewDetachedFromWindow(View v) {
-                if (v != specsContainer || !running || !prefs.showSpecs()) return;
-                detachedView = v;
-                handler.removeCallbacks(reattachTask);
-                handler.postDelayed(reattachTask, 1000L);
+                if (v != OverlayService.this.specsContainer || !OverlayService.running || !OverlayService.this.prefs.showSpecs()) {
+                    return;
+                }
+                OverlayService.this.detachedView = v;
+                OverlayService.this.handler.removeCallbacks(OverlayService.this.reattachTask);
+                OverlayService.this.handler.postDelayed(OverlayService.this.reattachTask, 1000L);
             }
         });
-
-        specsContainer = c;
-        lastSpecsData = null;
-        lastSpecsKey = "";
-        final boolean firstPlacement = !prefs.hasSpecsPosition();
-        specsFreeXR = prefs.specsPosXRatio();
-        specsFreeYR = prefs.specsPosYRatio();
-        specsLp = newOverlayLayoutParams(type);
+        this.specsContainer = c;
+        this.lastSpecsData = null;
+        this.lastSpecsKey = "";
+        this.specsOriginX = 0;
+        this.specsOriginY = 0;
+        final boolean firstPlacement = !this.prefs.hasSpecsPosition();
+        this.specsFreeXR = this.prefs.specsPosXRatio();
+        this.specsFreeYR = this.prefs.specsPosYRatio();
+        this.specsLp = newOverlayLayoutParams(type);
         applySpecsStyle();
         applySpecsPosition();
         try {
-            target.addView(c, specsLp);
-        } catch (Throwable t) {
-            Log.d("TVOverlay", "specs add failed type=" + type + " uiHost=" + usingUiHost + ": " + t);
-            specsContainer = null;
-            specsLp = null;
-            specRows = null;
-            lastSpecsData = null;
-            lastSpecsKey = "";
-            return false;
-        }
-        c.post(new Runnable() {
-            @Override
-            public void run() {
-                if (specsContainer == null) return;
-                applySpecsStyle();
-                if (firstPlacement && container != null && lp != null) {
-                    // 首次默认：两个窗一起按默认合并样式贴到主窗所在角落（默认右下角）；
-                    // 主窗处于自由位置时不强行搬动它，画面信息窗保持默认右下角
-                    int corner = prefs.corner();
-                    if (corner != Prefs.CORNER_FREE) {
-                        boolean laidOut = layoutStackedBlock(corner, true);
-                        prefs.setStackCorner(corner);
-                        handler.removeCallbacks(stackReflowTask);
-                        if (laidOut) return;
-                        scheduleStackReflow();
+            target.addView(c, this.specsLp);
+            c.post(new Runnable() { // from class: com.tv.overlay.OverlayService.29
+                @Override // java.lang.Runnable
+                public void run() {
+                    int corner;
+                    if (OverlayService.this.specsContainer == null) {
                         return;
                     }
+                    OverlayService.this.applySpecsStyle();
+                    if (firstPlacement && OverlayService.this.container != null && OverlayService.this.lp != null && (corner = OverlayService.this.prefs.corner()) != -1) {
+                        boolean laidOut = OverlayService.this.layoutStackedBlock(corner, true);
+                        OverlayService.this.prefs.setStackCorner(corner);
+                        OverlayService.this.handler.removeCallbacks(OverlayService.this.stackReflowTask);
+                        if (laidOut) {
+                            return;
+                        }
+                        OverlayService.this.scheduleStackReflow();
+                        return;
+                    }
+                    if (OverlayService.this.prefs.stackCorner() >= 0 && OverlayService.this.container != null && OverlayService.this.lp != null) {
+                        OverlayService.this.scheduleStackReflow();
+                        return;
+                    }
+                    if (OverlayService.this.freeStackLinked && OverlayService.this.prefs.corner() == -1 && OverlayService.this.container != null && OverlayService.this.lp != null) {
+                        OverlayService.this.applyFreeStackAnchor();
+                    } else {
+                        OverlayService.this.applySpecsPosition();
+                        OverlayService.this.pushSpecsLayout();
+                    }
                 }
-                if (prefs.stackCorner() >= 0 && container != null && lp != null) {
-                    scheduleStackReflow();
-                    return;
-                }
-                applySpecsPosition();
-                pushSpecsLayout();
-            }
-        });
-        return true;
+            });
+            return true;
+        } catch (Throwable t) {
+            Log.d("TVOverlay", "specs add failed type=" + type + " uiHost=" + this.usingUiHost + ": " + t);
+            this.specsContainer = null;
+            this.specsLp = null;
+            this.specRows = null;
+            this.lastSpecsData = null;
+            this.lastSpecsKey = "";
+            return false;
+        }
     }
 
     private static void removeViewNow(WindowManager w, View v) {
-        if (w == null || v == null) return;
+        if (w == null || v == null) {
+            return;
+        }
         try {
             w.removeViewImmediate(v);
-        } catch (Throwable t) {
+        } catch (Throwable th) {
             try {
                 w.removeView(v);
-            } catch (Throwable ignored) {
+            } catch (Throwable th2) {
             }
         }
     }
 
-    /**
-     * 只摘掉窗口、不停止服务、不改变 running/prefs：
-     * 留在后台的无障碍服务依然绑定，稍后可按需重建。
-     */
-    private void detachAllOverlays() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void detachAllOverlays() {
         removeTrafficOverlay();
         removeSpecsOverlay();
-        handler.removeCallbacks(reattachTask);
-        handler.removeCallbacks(stackReflowTask);
-        detachedView = null;
-        container = null;
-        row = null;
-        lp = null;
-        tvDown = null;
-        tvUp = null;
-        specsContainer = null;
-        specsLp = null;
-        specRows = null;
-        lastSpecsData = null;
-        lastSpecsKey = "";
-        hostWm = null;
-        usingAccessibility = false;
-        usingUiHost = false;
-        hostToken = null;
+        this.handler.removeCallbacks(this.reattachTask);
+        this.handler.removeCallbacks(this.stackReflowTask);
+        this.handler.removeCallbacks(this.freeAnchorTask);
+        this.handler.removeCallbacks(this.captureFreeAnchorTask);
+        this.detachedView = null;
+        this.container = null;
+        this.row = null;
+        this.lp = null;
+        this.tvDown = null;
+        this.tvUp = null;
+        this.specsContainer = null;
+        this.specsLp = null;
+        this.specRows = null;
+        this.lastSpecsData = null;
+        this.lastSpecsKey = "";
+        this.specsLayoutValid = false;
+        this.lastSpecsLayoutW = 0;
+        this.lastSpecsLayoutH = 0;
+        this.specsSampleFailures = 0;
+        this.specsRefreshQueued = false;
+        this.trafficOriginX = 0;
+        this.trafficOriginY = 0;
+        this.specsOriginX = 0;
+        this.specsOriginY = 0;
+        this.stackReflowing = false;
+        this.applyingFreeAnchor = false;
+        this.hostWm = null;
+        this.usingAccessibility = false;
+        this.usingUiHost = false;
+        this.hostToken = null;
     }
 
     private void removeSpecsOverlay() {
-        View old = specsContainer;
-        if (old == null) return;
-        boolean keepStack = prefs != null && prefs.stackCorner() >= 0;
-        // 先清字段再 removeView，避免挂载状态回调把它误判成被 ROM 摘掉而触发重建
-        specsContainer = null;
-        specsLp = null;
-        specRows = null;
-        lastSpecsData = null;
-        lastSpecsKey = "";
-        if (detachedView == old) {
-            detachedView = null;
-            handler.removeCallbacks(reattachTask);
+        View old = this.specsContainer;
+        if (old == null) {
+            return;
         }
-        WindowManager w = hostWm != null ? hostWm : wm;
+        boolean keepStack = this.prefs != null && this.prefs.stackCorner() >= 0;
+        this.specsContainer = null;
+        this.specsLp = null;
+        this.specRows = null;
+        this.lastSpecsData = null;
+        this.lastSpecsKey = "";
+        this.specsLayoutValid = false;
+        this.lastSpecsLayoutW = 0;
+        this.lastSpecsLayoutH = 0;
+        this.specsSampleFailures = 0;
+        this.specsOriginX = 0;
+        this.specsOriginY = 0;
+        this.handler.removeCallbacks(this.freeAnchorTask);
+        this.handler.removeCallbacks(this.captureFreeAnchorTask);
+        if (this.detachedView == old) {
+            this.detachedView = null;
+            this.handler.removeCallbacks(this.reattachTask);
+        }
+        WindowManager w = this.hostWm != null ? this.hostWm : this.wm;
         if (w != null) {
             removeViewNow(w, old);
         }
-        if (keepStack && container != null && lp != null) {
-            // 保留默认排版状态：关掉画面信息窗时流量窗先回到自己的角落，
-            // 再次打开画面信息窗后继续按默认合并样式排到右下角居中。
+        if (keepStack && this.container != null && this.lp != null) {
             applyPositionParams();
             pushLayout();
+        } else if (this.freeStackLinked && this.container != null && this.lp != null && this.prefs != null && this.prefs.corner() == -1) {
+            applyFreeStackAnchor();
         }
     }
 
     private void removeTrafficOverlay() {
-        View old = container;
-        if (old == null) return;
-        container = null;
-        row = null;
-        lp = null;
-        tvDown = null;
-        tvUp = null;
-        trafficColW = 0;
-        if (detachedView == old) {
-            detachedView = null;
-            handler.removeCallbacks(reattachTask);
+        View old = this.container;
+        if (old == null) {
+            return;
         }
-        WindowManager w = hostWm != null ? hostWm : wm;
+        this.container = null;
+        this.row = null;
+        this.lp = null;
+        this.tvDown = null;
+        this.tvUp = null;
+        this.trafficColW = 0;
+        this.trafficOriginX = 0;
+        this.trafficOriginY = 0;
+        if (this.detachedView == old) {
+            this.detachedView = null;
+            this.handler.removeCallbacks(this.reattachTask);
+        }
+        WindowManager w = this.hostWm != null ? this.hostWm : this.wm;
         if (w != null) {
             removeViewNow(w, old);
         }
     }
 
-    /** 两个悬浮窗各自按自己的开关显隐；任一变化都在运行中的服务里即时生效 */
     private void syncVisibility() {
-        if (prefs == null || !running) return;
+        int type;
+        if (this.prefs == null || !running) {
+            return;
+        }
         if (isWindowSuppressed()) {
-            // 小米电视在回桌面/待机时会强停持有系统窗口的应用：受抑制期间只拆不挂
-            if (container != null || specsContainer != null || hostWm != null) {
+            if (this.container != null || this.specsContainer != null || this.hostWm != null) {
                 detachAllOverlays();
+                return;
             }
             return;
         }
-        if (hostWm == null) return;
-        int type;
-        if (usingUiHost && hostWm != null) {
-            type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
-        } else if (usingAccessibility) {
-            type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+        if (this.hostWm == null) {
+            return;
+        }
+        if (this.usingUiHost && this.hostWm != null) {
+            type = 1000;
+        } else if (this.usingAccessibility) {
+            type = 2032;
         } else {
             type = applicationOverlayType();
         }
-        if (prefs.enabled()) {
-            if (container == null) addTrafficOverlay(type);
+        if (this.prefs.enabled()) {
+            if (this.container == null) {
+                addTrafficOverlay(type);
+            }
         } else {
             removeTrafficOverlay();
         }
-        if (prefs.showSpecs()) {
-            if (specsContainer == null) addSpecsOverlay(type);
-        } else {
-            removeSpecsOverlay();
+        if (this.prefs.showSpecs()) {
+            if (this.specsContainer == null) {
+                addSpecsOverlay(type);
+                return;
+            }
+            return;
         }
+        removeSpecsOverlay();
     }
 
-    private void syncAllNow() {
-        if (!running || prefs == null) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void syncAllNow() {
+        if (!running || this.prefs == null) {
+            return;
+        }
         syncVisibility();
         syncIfChanged();
-        if (prefs.enabled()) {
+        if (this.prefs.enabled()) {
             updateRates();
         } else if (sLiveUpRate != null || sLiveDownRate != null) {
             sLiveUpRate = null;
             sLiveDownRate = null;
             notifyLivePreview();
         }
-        if (prefs.showSpecs()) {
+        if (this.prefs.showSpecs()) {
             updateSpecs();
-        } else if (sLiveSpecsData != null || sLiveSnapshot != null) {
-            sLiveSpecsData = null;
-            sLiveSnapshot = null;
-            notifyLivePreview();
+        } else {
+            if (this.specsSampler != null) {
+                this.specsSampler.onSpecsDisabled();
+            }
+            if (sLiveSpecsData != null || sLiveSnapshot != null) {
+                sLiveSpecsData = null;
+                sLiveSnapshot = null;
+                notifyLivePreview();
+            }
         }
     }
 
-    private void applySpecsStyle() {
-        int specSize = prefs.specsTextSizeSp();
-        int color = prefs.specsColor();
-        lastSpecsTextSize = specSize;
-        lastSpecsColor = color;
-        if (specsContainer == null || specRows == null) return;
-        int maxWidth = Math.max(dp(120), screenWidth() - dp(48));
-        for (int i = 0; i < specRows.length; i++) {
-            TextView row = specRows[i];
-            if (row == null) continue;
-            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, rowTextSizeSp(specSize, i));
-            row.setTextColor(color);
-            row.setShadowLayer(dp(3), 0f, dp(1), shadowFor(color));
-            row.setGravity(Gravity.CENTER);
-            row.setMaxWidth(maxWidth);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void applySpecsStyle() {
+        int specSize = this.prefs.specsTextSizeSp();
+        int color = this.prefs.specsColor();
+        this.lastSpecsTextSize = specSize;
+        this.lastSpecsColor = color;
+        if (this.specsContainer == null || this.specRows == null) {
+            return;
         }
-        lastSpecsShowBg = prefs.showBackground();
-        applyOverlayChrome(specsContainer.getVisibility() == View.VISIBLE);
+        int maxWidth = Math.max(dp(120.0f), screenWidth() - dp(48.0f));
+        for (int i = 0; i < this.specRows.length; i++) {
+            TextView row = this.specRows[i];
+            if (row != null) {
+                row.setTextSize(2, rowTextSizeSp(specSize, i));
+                row.setTextColor(color);
+                row.setShadowLayer(dp(3.0f), 0.0f, dp(1.0f), shadowFor(color));
+                row.setGravity(17);
+                row.setMaxWidth(maxWidth);
+            }
+        }
+        this.lastSpecsShowBg = this.prefs.showBackground();
+        applyOverlayChrome(this.specsContainer.getVisibility() == 0);
         updateSpecsAlignment();
-        if (lastSpecsData != null) renderSpecsRows(lastSpecsData, true);
+        if (this.lastSpecsData != null) {
+            renderSpecsRows(this.lastSpecsData, true);
+        }
     }
 
-    /** 第一行主参数最大，码率行略收，编码参数行再收一点 */
     private static int rowTextSizeSp(int baseSizeSp, int rowIndex) {
-        float scale = rowIndex == 0 ? 1f : (rowIndex == 1 ? 0.94f : 0.86f);
+        float scale;
+        if (rowIndex == 0) {
+            scale = 1.0f;
+        } else {
+            scale = rowIndex == 1 ? 0.94f : 0.86f;
+        }
         return Math.max(8, Math.round(baseSizeSp * scale));
     }
 
-    /** 画面信息窗各行的宽度不同，统一相对最宽行水平居中，不再随靠左/靠右位置切换对齐方向 */
-    private void updateSpecsAlignment() {
-        if (specsContainer == null) return;
-        specsContainer.setGravity(Gravity.CENTER_HORIZONTAL);
-        if (specRows == null) return;
-        for (TextView row : specRows) {
-            if (row != null) row.setGravity(Gravity.CENTER);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void updateSpecsAlignment() {
+        if (this.specsContainer == null) {
+            return;
+        }
+        this.specsContainer.setGravity(1);
+        if (this.specRows == null) {
+            return;
+        }
+        for (TextView row : this.specRows) {
+            if (row != null) {
+                row.setGravity(17);
+            }
         }
     }
 
-    /** 三行分层绘制：分隔符和标签缩小降透明度，数值高亮；编码参数行略小 */
     private void renderSpecsRows(ScreenInfoSampler.SpecsData data, boolean force) {
-        if (specRows == null || data == null) return;
-        renderSpecRow(specRows[0], data.line1, 0, force);
-        renderSpecRow(specRows[1], data.line2, 1, force);
-        renderSpecRow(specRows[2], data.line3, 2, force);
+        if (this.specRows == null || data == null) {
+            return;
+        }
+        renderSpecRow(this.specRows[0], data.line1, 0, force);
+        renderSpecRow(this.specRows[1], data.line2, 1, force);
+        renderSpecRow(this.specRows[2], data.line3, 2, force);
+        if (this.prefs == null || this.prefs.stackCorner() < 0) {
+            return;
+        }
+        scheduleStackReflow();
     }
 
-    private void renderSpecRow(TextView tv, ScreenInfoSampler.SpecLine line,
-                               int rowIndex, boolean force) {
-        if (tv == null) return;
+    private void renderSpecRow(TextView tv, ScreenInfoSampler.SpecLine line, int rowIndex, boolean force) {
+        if (tv == null) {
+            return;
+        }
         if (line == null || line.isEmpty()) {
-            tv.setVisibility(View.GONE);
-            if (tv.getText() != null && tv.getText().length() > 0) tv.setText("");
+            tv.setVisibility(8);
+            if (tv.getText() == null || tv.getText().length() <= 0) {
+                return;
+            }
+            tv.setText("");
             return;
         }
         String plain = line.plain();
-        tv.setVisibility(View.VISIBLE);
-        if (!force && tv.getText() != null && plain.equals(tv.getText().toString())) return;
-        tv.setText(buildSpecRow(line, rowIndex));
+        tv.setVisibility(0);
+        if (force || tv.getText() == null || !plain.equals(tv.getText().toString())) {
+            tv.setText(buildSpecRow(line, rowIndex));
+        }
     }
 
     private CharSequence buildSpecRow(ScreenInfoSampler.SpecLine line, int rowIndex) {
-        int baseSize = prefs.specsTextSizeSp();
-        int baseColor = prefs.specsColor();
+        int i;
+        ScreenInfoSampler.SpecLine specLine = line;
+        int baseSize = this.prefs.specsTextSizeSp();
+        int baseColor = this.prefs.specsColor();
         float rowBaseSp = rowTextSizeSp(baseSize, rowIndex);
-        float basePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, rowBaseSp,
-                getResources().getDisplayMetrics());
+        float basePx = TypedValue.applyDimension(2, rowBaseSp, getResources().getDisplayMetrics());
         SpannableStringBuilder sb = new SpannableStringBuilder();
-        int n = line.tokens.size();
-        for (int i = 0; i < n; i++) {
-            ScreenInfoSampler.SpecToken token = line.tokens.get(i);
-            if (i > 0) {
+        int n = specLine.tokens.size();
+        int i2 = 0;
+        while (i2 < n) {
+            ScreenInfoSampler.SpecToken token = specLine.tokens.get(i2);
+            if (i2 > 0) {
                 int s = sb.length();
-                sb.append("  ·  ");
+                sb.append((CharSequence) "  ·  ");
                 int e = sb.length();
-                sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(basePx * 0.78f))),
-                        s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                sb.setSpan(new ForegroundColorSpan(withAlpha(baseColor, 0.34f)),
-                        s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(basePx * 0.78f))), s, e, 33);
+                sb.setSpan(new ForegroundColorSpan(withAlpha(baseColor, 0.34f)), s, e, 33);
             }
             if (token.label != null && token.label.length() > 0) {
-                int s = sb.length();
-                sb.append(token.label).append(' ');
-                int e = sb.length();
-                sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(basePx * 0.78f))),
-                        s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                sb.setSpan(new ForegroundColorSpan(withAlpha(baseColor, 0.62f)),
-                        s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                int s2 = sb.length();
+                sb.append((CharSequence) token.label).append(' ');
+                int e2 = sb.length();
+                sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(0.78f * basePx))), s2, e2, 33);
+                sb.setSpan(new ForegroundColorSpan(withAlpha(baseColor, 0.62f)), s2, e2, 33);
             }
-            int s = sb.length();
-            sb.append(token.value);
-            int e = sb.length();
-            float scale = 1f;
-            float alpha = 1f;
-            if (token.tone == ScreenInfoSampler.TONE_SECONDARY) {
-                scale = 0.90f;
+            int s3 = sb.length();
+            sb.append((CharSequence) token.value);
+            int e3 = sb.length();
+            float scale = 1.0f;
+            float alpha = 1.0f;
+            if (token.tone == 1) {
+                scale = 0.9f;
                 alpha = 0.72f;
             } else if (rowIndex == 2) {
                 alpha = 0.88f;
             } else if (rowIndex == 1) {
                 alpha = 0.96f;
             }
-            if (scale < 0.999f) {
-                sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(basePx * scale))),
-                        s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (scale >= 0.999f) {
+                i = 33;
+            } else {
+                i = 33;
+                sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(basePx * scale))), s3, e3, 33);
             }
             if (alpha < 0.999f) {
-                sb.setSpan(new ForegroundColorSpan(withAlpha(baseColor, alpha)),
-                        s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new ForegroundColorSpan(withAlpha(baseColor, alpha)), s3, e3, i);
             }
+            i2++;
+            specLine = line;
         }
         return sb;
     }
 
-    /** 只改 alpha，保留 RGB；用于把标签、分隔符和次要数值压暗 */
     private static int withAlpha(int color, float alpha) {
-        int a = Math.round(((color >>> 24) & 0xFF) * alpha);
-        return (a << 24) | (color & 0x00FFFFFF);
+        int a = Math.round(((color >>> 24) & 255) * alpha);
+        return (a << 24) | (16777215 & color);
     }
 
-    private void applySpecsPosition() {
-        if (specsContainer == null || specsLp == null) return;
-        float xr = specsFreeXR >= 0f ? specsFreeXR : prefs.specsPosXRatio();
-        float yr = specsFreeYR >= 0f ? specsFreeYR : prefs.specsPosYRatio();
-        specsFreeXR = clamp01(xr);
-        specsFreeYR = clamp01(yr);
-        specsLp.gravity = Gravity.TOP | Gravity.START;
-        specsLp.x = clampSpecsX(Math.round(specsFreeXR * screenWidth()));
-        specsLp.y = clampSpecsY(Math.round(specsFreeYR * screenHeight()));
+    /* JADX INFO: Access modifiers changed from: private */
+    public void applySpecsPosition() {
+        if (this.specsContainer == null || this.specsLp == null) {
+            return;
+        }
+        if (this.freeStackLinked && this.prefs != null && this.prefs.corner() == -1 && this.prefs.stackCorner() < 0 && viewWidth(this.specsContainer) > 0 && viewHeight(this.specsContainer) > 0 && this.container != null && this.lp != null && viewWidth(this.container) > 0 && viewHeight(this.container) > 0) {
+            applyFreeStackAnchor();
+            return;
+        }
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (sw <= 0 || ush <= 0) {
+            return;
+        }
+        float xr = this.specsFreeXR >= 0.0f ? this.specsFreeXR : this.prefs.specsPosXRatio();
+        float yr = this.specsFreeYR >= 0.0f ? this.specsFreeYR : this.prefs.specsPosYRatio();
+        this.specsFreeXR = clamp01(xr);
+        this.specsFreeYR = clamp01(yr);
+        int sx = clampScreenX(Math.round(this.specsFreeXR * sw), specsWidthPx());
+        int sy = clampScreenY(Math.round(this.specsFreeYR * ush), specsHeightPx());
+        this.specsLp.gravity = 8388659;
+        this.specsLp.x = sx - this.specsOriginX;
+        this.specsLp.y = sy - this.specsOriginY;
         updateSpecsAlignment();
     }
 
-    /**
-     * 默认排版：还原默认合并样式「流量在上、画面信息在下」的两窗排列。
-     *
-     * 以默认合并样式为基准：块宽取两窗最大宽度，两窗共用同一条水平中心线，
-     * 整体固定在屏幕右下角；窗口宽度或内容变化时由 stackReflowTask 自动重排并保持居中。
-     */
-    private void arrangeSpecsSmart() {
-        if (container == null || lp == null || specsContainer == null || specsLp == null) return;
-        // 默认排版始终以右下角为基准，不受主窗当前所在角落或自由位置影响
-        int corner = Prefs.CORNER_BR;
-        if (!layoutStackedBlock(corner, true)) return;
-        prefs.setCorner(corner);
-        lastCorner = corner;
-        prefs.setStackCorner(corner);
-        handler.removeCallbacks(stackReflowTask);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void arrangeSpecsSmart() {
+        if (this.container == null || this.lp == null || this.specsContainer == null || this.specsLp == null) {
+            return;
+        }
+        if (layoutStackedBlock(2, true)) {
+            clearFreeStackAnchor(true);
+            this.prefs.setCorner(2);
+            this.lastCorner = 2;
+            this.prefs.setStackCorner(2);
+            this.handler.removeCallbacks(this.stackReflowTask);
+        }
     }
 
-    /**
-     * 把两个独立悬浮窗按默认合并容器的排版规则一次性摆好。
-     * 返回 false 表示窗口还没量出宽高或屏幕尺寸无效。
-     */
-    private boolean layoutStackedBlock(int corner, boolean save) {
-        if (container == null || lp == null || specsContainer == null || specsLp == null) return false;
-        int mainW = container.getWidth();
-        int mainH = container.getHeight();
+    /* JADX INFO: Access modifiers changed from: private */
+    public boolean layoutStackedBlock(int corner, boolean save) {
+        if (this.container == null || this.lp == null || this.specsContainer == null || this.specsLp == null) {
+            return false;
+        }
+        int mainW = viewWidth(this.container);
+        int mainH = viewHeight(this.container);
+        boolean specVisible = this.specsContainer.getVisibility() == 0;
+        int specW = specVisible ? viewWidth(this.specsContainer) : 0;
+        int specH = specVisible ? viewHeight(this.specsContainer) : 0;
         if (mainW <= 0 || mainH <= 0) {
-            mainW = container.getMeasuredWidth();
-            mainH = container.getMeasuredHeight();
+            return false;
         }
-        boolean specVisible = specsContainer.getVisibility() == View.VISIBLE;
-        int specW = specVisible ? specsContainer.getWidth() : 0;
-        int specH = specVisible ? specsContainer.getHeight() : 0;
         if (specVisible && (specW <= 0 || specH <= 0)) {
-            specW = specsContainer.getMeasuredWidth();
-            specH = specsContainer.getMeasuredHeight();
+            return false;
         }
-        if (mainW <= 0 || mainH <= 0 || (specVisible && (specW <= 0 || specH <= 0))) return false;
-
         int sw = screenWidth();
-        int sh = screenHeight();
-        if (sw <= 0 || sh <= 0) return false;
-
-        // 默认合并容器：透明底时外层内边距 2dp，画面信息 topMargin 2dp。
-        // 两个独立窗口各自已带 2dp 透明内边距，所以窗口顶边要重叠 2dp 才能还原同样的 2dp 文字间距；
-        // 有背景时各自是圆角卡片，保留 2dp 窗口间距避免两张卡片叠在一起。
-        int gap = specVisible ? (prefs.showBackground() ? dp(2) : -dp(2)) : 0;
+        int ush = usableHeight();
+        if (sw <= 0 || ush <= 0) {
+            return false;
+        }
+        int gap = specVisible ? (this.prefs.showBackground() ? dp(2.0f) : -dp(2.0f)) : 0;
         int blockW = Math.max(mainW, specW);
         int blockH = mainH + (specVisible ? gap + specH : 0);
         int blockLeft;
         int blockTop;
         switch (corner) {
-            case Prefs.CORNER_TL:
+            case 0:
                 blockLeft = 0;
                 blockTop = 0;
                 break;
-            case Prefs.CORNER_TR:
+            case 1:
                 blockLeft = sw - blockW;
                 blockTop = 0;
                 break;
-            case Prefs.CORNER_BL:
-                blockLeft = 0;
-                blockTop = sh - blockH;
-                break;
-            case Prefs.CORNER_BR:
+            case 2:
             default:
                 blockLeft = sw - blockW;
-                blockTop = sh - blockH;
+                blockTop = ush - blockH;
+                break;
+            case 3:
+                blockLeft = 0;
+                blockTop = ush - blockH;
                 break;
         }
-        blockLeft = Math.max(0, Math.min(blockLeft, Math.max(0, sw - blockW)));
-        blockTop = Math.max(0, Math.min(blockTop, Math.max(0, sh - blockH)));
-
-        // 两窗以共同块的中心线居中对齐，不再按左右角落贴同一边
-        int blockCenter = blockLeft + blockW / 2;
-        int mainX = blockCenter - mainW / 2;
-        int mainY = blockTop;
-        int specX = blockCenter - specW / 2;
-        int specY = blockTop + mainH + gap;
+        int blockLeft2 = Math.max(0, Math.min(blockLeft, Math.max(0, sw - blockW)));
+        int blockTop2 = Math.max(0, Math.min(blockTop, Math.max(0, ush - blockH)));
+        int blockCenter = blockLeft2 + (blockW / 2);
+        int mainX = blockCenter - (mainW / 2);
+        int specX = blockCenter - (specW / 2);
+        int specY = blockTop2 + mainH + gap;
         updateTrafficAlignment();
-
-        int[] mainLoc = new int[2];
-        container.getLocationOnScreen(mainLoc);
-        int mainOriginX = mainLoc[0] - lp.x;
-        int mainOriginY = mainLoc[1] - lp.y;
-        int newMainX = mainX - mainOriginX;
-        int newMainY = mainY - mainOriginY;
-        boolean mainChanged = lp.gravity != (Gravity.TOP | Gravity.START)
-                || lp.x != newMainX || lp.y != newMainY;
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = newMainX;
-        lp.y = newMainY;
-
+        int newMainLpX = mainX - this.trafficOriginX;
+        int newMainLpY = blockTop2 - this.trafficOriginY;
+        boolean mainChanged = !(this.lp.gravity == 8388659 && this.lp.x == newMainLpX && this.lp.y == newMainLpY);
+        this.lp.gravity = 8388659;
+        this.lp.x = newMainLpX;
+        this.lp.y = newMainLpY;
         boolean specChanged = false;
         if (specVisible) {
-            int[] specLoc = new int[2];
-            specsContainer.getLocationOnScreen(specLoc);
-            int specOriginX = specLoc[0] - specsLp.x;
-            int specOriginY = specLoc[1] - specsLp.y;
-            int newSpecX = specX - specOriginX;
-            int newSpecY = specY - specOriginY;
-            specChanged = specsLp.gravity != (Gravity.TOP | Gravity.START)
-                    || specsLp.x != newSpecX || specsLp.y != newSpecY;
-            specsLp.gravity = Gravity.TOP | Gravity.START;
-            specsLp.x = newSpecX;
-            specsLp.y = newSpecY;
-            specsFreeXR = clamp01((float) specX / sw);
-            specsFreeYR = clamp01((float) specY / sh);
+            int newSpecLpX = specX - this.specsOriginX;
+            int newSpecLpY = specY - this.specsOriginY;
+            specChanged = !(this.specsLp.gravity == 8388659 && this.specsLp.x == newSpecLpX && this.specsLp.y == newSpecLpY);
+            this.specsLp.gravity = 8388659;
+            this.specsLp.x = newSpecLpX;
+            this.specsLp.y = newSpecLpY;
+            this.specsFreeXR = clamp01(specX / (float) sw);
+            this.specsFreeYR = clamp01(specY / (float) ush);
             updateSpecsAlignment();
         }
-
-        stackReflowing = true;
+        this.stackReflowing = true;
         try {
-            if (mainChanged) pushLayout();
+            if (mainChanged) {
+                pushLayout();
+            }
             if (specVisible && (specChanged || save)) {
-                prefs.setSpecsPosition(specsFreeXR, specsFreeYR);
+                this.prefs.setSpecsPosition(this.specsFreeXR, this.specsFreeYR);
                 pushSpecsLayout();
             }
         } finally {
-            stackReflowing = false;
+            this.stackReflowing = false;
         }
         return true;
     }
 
-    private int clampSpecsX(int x) {
-        int w = specsContainer == null ? 0 : specsContainer.getWidth();
-        int max = Math.max(0, screenWidth() - w);
-        return Math.max(0, Math.min(x, max));
+    /* JADX INFO: Access modifiers changed from: private */
+    public int clampSpecsX(int x) {
+        int w = specsWidthPx();
+        return clampScreenX(x + this.specsOriginX, w) - this.specsOriginX;
     }
 
-    private int clampSpecsY(int y) {
-        int h = specsContainer == null ? 0 : specsContainer.getHeight();
-        int max = Math.max(0, screenHeight() - h);
-        return Math.max(0, Math.min(y, max));
+    /* JADX INFO: Access modifiers changed from: private */
+    public int clampSpecsY(int y) {
+        int h = specsHeightPx();
+        return clampScreenY(y + this.specsOriginY, h) - this.specsOriginY;
     }
 
-    private void syncSpecsRatioFromLp() {
-        if (specsLp == null) return;
-        int w = screenWidth();
-        int h = screenHeight();
-        if (w <= 0 || h <= 0) return;
-        specsFreeXR = clamp01((float) specsLp.x / w);
-        specsFreeYR = clamp01((float) specsLp.y / h);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void syncSpecsRatioFromLp() {
+        if (this.specsLp == null) {
+            return;
+        }
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (sw <= 0 || ush <= 0) {
+            return;
+        }
+        this.specsFreeXR = clamp01((this.specsLp.x + this.specsOriginX) / (float) sw);
+        this.specsFreeYR = clamp01((this.specsLp.y + this.specsOriginY) / (float) ush);
     }
 
-    private void pushSpecsLayout() {
-        WindowManager w = hostWm != null ? hostWm : wm;
-        if (specsContainer == null || specsLp == null || w == null) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void pushSpecsLayout() {
+        WindowManager w = this.hostWm != null ? this.hostWm : this.wm;
+        if (this.specsContainer == null || this.specsLp == null || w == null) {
+            return;
+        }
         try {
-            w.updateViewLayout(specsContainer, specsLp);
-        } catch (Throwable ignored) {
+            w.updateViewLayout(this.specsContainer, this.specsLp);
+        } catch (Throwable th) {
         }
     }
 
     private int specsWidthPx() {
-        if (specsContainer == null) return 0;
-        int w = specsContainer.getWidth();
-        if (w <= 0) w = specsContainer.getMeasuredWidth();
-        return w;
+        if (this.specsContainer == null) {
+            return 0;
+        }
+        int w = this.specsContainer.getWidth();
+        return w <= 0 ? this.specsContainer.getMeasuredWidth() : w;
     }
 
     private int specsHeightPx() {
-        if (specsContainer == null) return 0;
-        int h = specsContainer.getHeight();
-        if (h <= 0) h = specsContainer.getMeasuredHeight();
-        return h;
+        if (this.specsContainer == null) {
+            return 0;
+        }
+        int h = this.specsContainer.getHeight();
+        return h <= 0 ? this.specsContainer.getMeasuredHeight() : h;
     }
 
-    /** 按步长微调画面信息悬浮窗，并把新位置按屏幕比例写回配置 */
-    private void moveSpecsBy(int dx, int dy) {
-        if (specsLp == null) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void moveSpecsBy(int dx, int dy) {
+        if (this.specsLp == null) {
+            return;
+        }
         clearStackMode();
         int w = specsWidthPx();
         int h = specsHeightPx();
         int sw = screenWidth();
-        int sh = screenHeight();
-        if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
-        specsLp.gravity = Gravity.TOP | Gravity.START;
-        specsLp.x = Math.max(0, Math.min(specsLp.x + dx, Math.max(0, sw - w)));
-        specsLp.y = Math.max(0, Math.min(specsLp.y + dy, Math.max(0, sh - h)));
+        int ush = usableHeight();
+        if (w <= 0 || h <= 0 || sw <= 0 || ush <= 0) {
+            return;
+        }
+        this.specsLp.gravity = 8388659;
+        this.specsLp.x = clampSpecsX(this.specsLp.x + dx);
+        this.specsLp.y = clampSpecsY(this.specsLp.y + dy);
         syncSpecsRatioFromLp();
-        prefs.setSpecsPosition(specsFreeXR, specsFreeYR);
+        this.prefs.setSpecsPosition(this.specsFreeXR, this.specsFreeYR);
         updateSpecsAlignment();
         pushSpecsLayout();
+        scheduleCaptureFreeStackAnchor(true);
     }
 
-    /** 把画面信息悬浮窗移动到屏幕绝对坐标 (x, y)，自动夹回屏内并保存相对位置 */
     private void placeSpecsOnScreen(int x, int y) {
-        if (specsContainer == null || specsLp == null) return;
+        if (this.specsContainer == null || this.specsLp == null) {
+            return;
+        }
         clearStackMode();
         int w = specsWidthPx();
         int h = specsHeightPx();
         int sw = screenWidth();
-        int sh = screenHeight();
-        if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
-        x = Math.max(0, Math.min(x, Math.max(0, sw - w)));
-        y = Math.max(0, Math.min(y, Math.max(0, sh - h)));
-        int[] loc = new int[2];
-        specsContainer.getLocationOnScreen(loc);
-        int originX = loc[0] - specsLp.x;
-        int originY = loc[1] - specsLp.y;
-        specsLp.gravity = Gravity.TOP | Gravity.START;
-        specsLp.x = x - originX;
-        specsLp.y = y - originY;
-        specsFreeXR = clamp01((float) x / sw);
-        specsFreeYR = clamp01((float) y / sh);
-        prefs.setSpecsPosition(specsFreeXR, specsFreeYR);
+        int ush = usableHeight();
+        if (w <= 0 || h <= 0 || sw <= 0 || ush <= 0) {
+            return;
+        }
+        int sx = clampScreenX(x, w);
+        int sy = clampScreenY(y, h);
+        this.specsLp.gravity = 8388659;
+        this.specsLp.x = sx - this.specsOriginX;
+        this.specsLp.y = sy - this.specsOriginY;
+        this.specsFreeXR = clamp01(sx / (float) sw);
+        this.specsFreeYR = clamp01(sy / (float) ush);
+        this.prefs.setSpecsPosition(this.specsFreeXR, this.specsFreeYR);
         updateSpecsAlignment();
         pushSpecsLayout();
+        scheduleCaptureFreeStackAnchor(true);
     }
 
-    private void snapSpecsToCorner(int corner) {
-        int w = specsWidthPx();
-        int h = specsHeightPx();
-        int sw = screenWidth();
-        int sh = screenHeight();
-        if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
-        int maxX = Math.max(0, sw - w);
-        int maxY = Math.max(0, sh - h);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void snapSpecsToCorner(int corner) {
         int x;
         int y;
+        int w = specsWidthPx();
+        int h = specsHeightPx();
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (w <= 0 || h <= 0 || sw <= 0 || ush <= 0) {
+            return;
+        }
+        int maxX = Math.max(0, sw - w);
+        int maxY = Math.max(0, ush - h);
         switch (corner) {
-            case Prefs.CORNER_TL:
+            case 0:
                 x = 0;
                 y = 0;
                 break;
-            case Prefs.CORNER_TR:
+            case 1:
                 x = maxX;
                 y = 0;
                 break;
-            case Prefs.CORNER_BL:
-                x = 0;
-                y = maxY;
-                break;
-            case Prefs.CORNER_BR:
+            case 2:
             default:
                 x = maxX;
+                y = maxY;
+                break;
+            case 3:
+                x = 0;
                 y = maxY;
                 break;
         }
         placeSpecsOnScreen(x, y);
     }
 
-    private void centerSpecsOnScreen() {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void centerSpecsOnScreen() {
         int w = specsWidthPx();
         int h = specsHeightPx();
         int sw = screenWidth();
-        int sh = screenHeight();
-        if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0) return;
-        placeSpecsOnScreen((sw - w) / 2, (sh - h) / 2);
+        int ush = usableHeight();
+        if (w <= 0 || h <= 0 || sw <= 0 || ush <= 0) {
+            return;
+        }
+        placeSpecsOnScreen((sw - w) / 2, (ush - h) / 2);
     }
 
-    private boolean handleSpecsTouch(MotionEvent event) {
-        if (specsContainer == null || specsLp == null) return false;
-        if (prefs.locked()) return handleLockedTouch(event);
+    /* JADX INFO: Access modifiers changed from: private */
+    public boolean handleSpecsTouch(MotionEvent event) {
+        if (this.specsContainer == null || this.specsLp == null) {
+            return false;
+        }
+        if (this.prefs.locked()) {
+            return handleLockedTouch(event);
+        }
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                specsDownRawX = event.getRawX();
-                specsDownRawY = event.getRawY();
-                specsDownX = specsLp.x;
-                specsDownY = specsLp.y;
-                specsDragging = false;
+            case 0:
+                this.specsDownRawX = event.getRawX();
+                this.specsDownRawY = event.getRawY();
+                this.specsDownX = this.specsLp.x;
+                this.specsDownY = this.specsLp.y;
+                this.specsDragging = false;
                 return true;
-            case MotionEvent.ACTION_MOVE: {
-                float dx = event.getRawX() - specsDownRawX;
-                float dy = event.getRawY() - specsDownRawY;
-                if (!specsDragging && Math.hypot(dx, dy) > touchSlop) {
-                    specsDragging = true;
+            case 1:
+                if (this.specsDragging) {
+                    syncSpecsRatioFromLp();
+                    this.prefs.setSpecsPosition(this.specsFreeXR, this.specsFreeYR);
+                    scheduleCaptureFreeStackAnchor(true);
+                }
+                this.specsDragging = false;
+                return true;
+            case 2:
+                float dx = event.getRawX() - this.specsDownRawX;
+                float dy = event.getRawY() - this.specsDownRawY;
+                if (!this.specsDragging && Math.hypot(dx, dy) > this.touchSlop) {
+                    this.specsDragging = true;
                     clearStackMode();
                 }
-                if (specsDragging) {
-                    specsLp.gravity = Gravity.TOP | Gravity.START;
-                    specsLp.x = clampSpecsX(specsDownX + (int) dx);
-                    specsLp.y = clampSpecsY(specsDownY + (int) dy);
+                if (this.specsDragging) {
+                    this.specsLp.gravity = 8388659;
+                    this.specsLp.x = clampSpecsX(this.specsDownX + ((int) dx));
+                    this.specsLp.y = clampSpecsY(this.specsDownY + ((int) dy));
                     syncSpecsRatioFromLp();
                     updateSpecsAlignment();
                     pushSpecsLayout();
                 }
                 return true;
-            }
-            case MotionEvent.ACTION_UP:
-                if (specsDragging) {
+            case 3:
+                if (this.specsDragging) {
                     syncSpecsRatioFromLp();
-                    prefs.setSpecsPosition(specsFreeXR, specsFreeYR);
+                    this.prefs.setSpecsPosition(this.specsFreeXR, this.specsFreeYR);
+                    scheduleCaptureFreeStackAnchor(true);
                 }
-                specsDragging = false;
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                if (specsDragging) {
-                    syncSpecsRatioFromLp();
-                    prefs.setSpecsPosition(specsFreeXR, specsFreeYR);
-                }
-                specsDragging = false;
+                this.specsDragging = false;
                 return true;
             default:
                 return false;
@@ -1894,241 +2215,239 @@ public class OverlayService extends Service {
         return tv;
     }
 
-    /** 根据配置计算窗口位置（不推送到 WindowManager） */
-    private void applyPositionParams() {
-        if (lp == null) return;
-        int corner = prefs.corner();
-
-        if (corner == Prefs.CORNER_FREE) {
-            lp.gravity = Gravity.TOP | Gravity.START;
-            float xr = freeXR >= 0f ? freeXR : prefs.posXRatio();
-            float yr = freeYR >= 0f ? freeYR : prefs.posYRatio();
-            if (xr >= 0f && yr >= 0f) {
-                freeXR = xr;
-                freeYR = yr;
-                lp.x = clampX(Math.round(xr * screenWidth()));
-                lp.y = clampY(Math.round(yr * screenHeight()));
+    /* JADX INFO: Access modifiers changed from: private */
+    public void applyPositionParams() {
+        int targetX;
+        int targetY;
+        if (this.lp == null) {
+            return;
+        }
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (sw <= 0 || ush <= 0) {
+            return;
+        }
+        int corner = this.prefs.corner();
+        if (corner == -1) {
+            if (this.freeStackLinked && this.prefs.stackCorner() < 0 && this.container != null && this.specsContainer != null && viewWidth(this.container) > 0 && viewHeight(this.container) > 0 && viewWidth(this.specsContainer) > 0 && viewHeight(this.specsContainer) > 0) {
+                applyFreeStackAnchor();
+                return;
+            }
+            this.lp.gravity = 8388659;
+            float xr = this.freeXR >= 0.0f ? this.freeXR : this.prefs.posXRatio();
+            float yr = this.freeYR >= 0.0f ? this.freeYR : this.prefs.posYRatio();
+            if (xr >= 0.0f && yr >= 0.0f) {
+                this.freeXR = xr;
+                this.freeYR = yr;
+                int sx = clampScreenX(Math.round(sw * xr), viewWidth(this.container));
+                int sy = clampScreenY(Math.round(ush * yr), viewHeight(this.container));
+                this.lp.x = sx - this.trafficOriginX;
+                this.lp.y = sy - this.trafficOriginY;
             } else {
-                // 没有比例记录就沿用当前坐标，绝不回落到某个角落
-                lp.x = clampX(lp.x);
-                lp.y = clampY(lp.y);
+                this.lp.x = clampX(this.lp.x);
+                this.lp.y = clampY(this.lp.y);
             }
             updateTrafficAlignment();
             return;
         }
-
-        // 四角位置按当前屏幕尺寸和悬浮窗实际宽高计算，分辨率/方向变化后自动贴边。
-        // lp.x/y 的原点可能被系统状态栏或挖孔安全区偏移，先量出该偏移再修正，
-        // 这样不同电视 UI 布局下都能真正贴到屏幕四角。
-        int w = container == null ? 0 : container.getWidth();
-        int h = container == null ? 0 : container.getHeight();
-        int maxX = Math.max(0, screenWidth() - w);
-        int maxY = Math.max(0, screenHeight() - h);
-        int originX = 0;
-        int originY = 0;
-        if (isLaidOutCompat(container)) {
-            int[] loc = new int[2];
-            container.getLocationOnScreen(loc);
-            originX = loc[0] - lp.x;
-            originY = loc[1] - lp.y;
-        }
-        int targetX;
-        int targetY;
+        int w = viewWidth(this.container);
+        int h = viewHeight(this.container);
+        int maxX = Math.max(0, sw - w);
+        int maxY = Math.max(0, ush - h);
         switch (corner) {
-            case Prefs.CORNER_TL:
+            case 0:
                 targetX = 0;
                 targetY = 0;
                 break;
-            case Prefs.CORNER_BL:
-                targetX = 0;
-                targetY = maxY;
-                break;
-            case Prefs.CORNER_BR:
-                targetX = maxX;
-                targetY = maxY;
-                break;
-            case Prefs.CORNER_TR:
+            case 1:
             default:
                 targetX = maxX;
                 targetY = 0;
                 break;
+            case 2:
+                targetX = maxX;
+                targetY = maxY;
+                break;
+            case 3:
+                targetX = 0;
+                targetY = maxY;
+                break;
         }
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = targetX - originX;
-        lp.y = targetY - originY;
+        this.lp.gravity = 8388659;
+        this.lp.x = targetX - this.trafficOriginX;
+        this.lp.y = targetY - this.trafficOriginY;
         updateTrafficAlignment();
     }
 
-    /** 左边界 0，右边界 = 屏幕宽 - 窗口宽，这样能真正贴到屏幕最右侧 */
-    private int clampX(int x) {
-        int w = container == null ? 0 : container.getWidth();
-        int max = Math.max(0, screenWidth() - w);
-        return Math.max(0, Math.min(x, max));
+    /* JADX INFO: Access modifiers changed from: private */
+    public int clampX(int x) {
+        int w = viewWidth(this.container);
+        return clampScreenX(x + this.trafficOriginX, w) - this.trafficOriginX;
     }
 
-    private int clampY(int y) {
-        int h = container == null ? 0 : container.getHeight();
-        int max = Math.max(0, screenHeight() - h);
-        return Math.max(0, Math.min(y, max));
+    /* JADX INFO: Access modifiers changed from: private */
+    public int clampY(int y) {
+        int h = viewHeight(this.container);
+        return clampScreenY(y + this.trafficOriginY, h) - this.trafficOriginY;
     }
 
     private static float clamp01(float v) {
-        return Math.max(0f, Math.min(1f, v));
+        return Math.max(0.0f, Math.min(1.0f, v));
     }
 
-    /** 字号 / 颜色 / 背景，变化时才重建（仅流量悬浮窗） */
     private void applyStyleParams() {
-        if (container == null) return;
-        int size = prefs.textSizeSp();
-        boolean showBg = prefs.showBackground();
-        boolean sizeChanged = size != lastTextSize;
-
-        tvDown.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
-        tvUp.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
-        lastTextSize = size;
-        if (sizeChanged) trafficColW = 0;
-
-        tvDown.setVisibility(prefs.showDown() ? View.VISIBLE : View.GONE);
-        tvUp.setVisibility(prefs.showUp() ? View.VISIBLE : View.GONE);
-
-        int colorDown = prefs.colorDown();
-        int colorUp = prefs.colorUp();
-        tvDown.setTextColor(colorDown);
-        tvUp.setTextColor(colorUp);
-        tvDown.setShadowLayer(dp(3), 0f, dp(1), shadowFor(colorDown));
-        tvUp.setShadowLayer(dp(3), 0f, dp(1), shadowFor(colorUp));
-        lastColorDown = colorDown;
-        lastColorUp = colorUp;
-
-        lockWidth();
-
-        // 无背景时把内边距收到最小，否则文字永远离屏幕边差 10dp，
-        // 看起来就像「挪不到边缘」；有背景时才留出描边需要的空间
-        if (showBg) {
-            container.setPadding(dp(10), dp(6), dp(10), dp(6));
-        } else {
-            container.setPadding(dp(2), dp(2), dp(2), dp(2));
+        if (this.container == null) {
+            return;
         }
-
+        int size = this.prefs.textSizeSp();
+        boolean showBg = this.prefs.showBackground();
+        boolean sizeChanged = size != this.lastTextSize;
+        this.tvDown.setTextSize(2, size);
+        this.tvUp.setTextSize(2, size);
+        this.lastTextSize = size;
+        if (sizeChanged) {
+            this.trafficColW = 0;
+        }
+        this.tvDown.setVisibility(this.prefs.showDown() ? 0 : 8);
+        this.tvUp.setVisibility(this.prefs.showUp() ? 0 : 8);
+        int colorDown = this.prefs.colorDown();
+        int colorUp = this.prefs.colorUp();
+        this.tvDown.setTextColor(colorDown);
+        this.tvUp.setTextColor(colorUp);
+        this.tvDown.setShadowLayer(dp(3.0f), 0.0f, dp(1.0f), shadowFor(colorDown));
+        this.tvUp.setShadowLayer(dp(3.0f), 0.0f, dp(1.0f), shadowFor(colorUp));
+        this.lastColorDown = colorDown;
+        this.lastColorUp = colorUp;
+        lockWidth();
+        if (showBg) {
+            this.container.setPadding(dp(10.0f), dp(6.0f), dp(10.0f), dp(6.0f));
+        } else {
+            this.container.setPadding(dp(2.0f), dp(2.0f), dp(2.0f), dp(2.0f));
+        }
         if (showBg) {
             GradientDrawable g = new GradientDrawable();
-            g.setColor(0x8C000000);
-            g.setCornerRadius(dp(8));
-            Compat.setBg(container, g);
+            g.setColor(-1946157056);
+            g.setCornerRadius(dp(8.0f));
+            Compat.setBg(this.container, g);
         } else {
-            Compat.setBg(container, null);
+            Compat.setBg(this.container, null);
         }
-        lastShowBg = showBg;
+        this.lastShowBg = showBg;
     }
 
-    /** 画面信息悬浮窗的卡片外观；流量悬浮窗保持旧版内边距与圆角 */
     private void applyOverlayChrome(boolean specVisible) {
-        if (prefs == null) return;
-        if (specVisible && specsContainer != null) {
-            styleOverlayChrome(specsContainer, prefs.showBackground());
+        if (this.prefs != null && specVisible && this.specsContainer != null) {
+            styleOverlayChrome(this.specsContainer, this.prefs.showBackground());
         }
     }
 
     private void styleOverlayChrome(View v, boolean showBg) {
-        if (v == null) return;
+        if (v == null) {
+            return;
+        }
         if (!showBg) {
             Compat.setBg(v, null);
-            v.setPadding(dp(2), dp(2), dp(2), dp(2));
+            v.setPadding(dp(2.0f), dp(2.0f), dp(2.0f), dp(2.0f));
             return;
         }
         GradientDrawable g = new GradientDrawable();
         g.setColor(CARD_FILL);
-        g.setCornerRadius(dp(CARD_RADIUS_DP));
-        g.setStroke(Math.max(1, dp(1)), CARD_STROKE);
-        // 旧系统 setBackgroundDrawable 可能按背景 padding 重算内边距，先换背景再显式设 padding
+        g.setCornerRadius(dp(12.0f));
+        g.setStroke(Math.max(1, dp(1.0f)), CARD_STROKE);
         Compat.setBg(v, g);
-        v.setPadding(dp(CARD_PAD_H_DP), dp(CARD_PAD_V_DP),
-                dp(CARD_PAD_H_DP), dp(CARD_PAD_V_DP));
+        v.setPadding(dp(12.0f), dp(6.0f), dp(12.0f), dp(6.0f));
     }
 
-    /** 深色文字配浅色阴影，浅色文字配深色阴影，任何背景都看得清 */
     private int shadowFor(int color) {
-        int r = (color >> 16) & 0xFF;
-        int g = (color >> 8) & 0xFF;
-        int b = color & 0xFF;
-        double lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-        return lum < 0.35 ? 0xE6FFFFFF : 0xE6000000;
+        int r = (color >> 16) & 255;
+        int g = (color >> 8) & 255;
+        int b = color & 255;
+        double d = r;
+        Double.isNaN(d);
+        double d2 = g;
+        Double.isNaN(d2);
+        double d3 = (d * 0.299d) + (d2 * 0.587d);
+        double d4 = b;
+        Double.isNaN(d4);
+        double lum = (d3 + (d4 * 0.114d)) / 255.0d;
+        return lum < 0.35d ? -419430401 : -436207616;
     }
 
-    /**
-     * 流量两列使用紧凑固定宽列：列宽取本次运行中已出现的最宽读数，只扩不缩；
-     * 同一字号下读数跳动时列宽保持不变，又不会像按 999.9GB/s 预留那样留下大片空白。
-     */
     private void lockWidth() {
-        if (tvDown == null || tvUp == null) return;
-        int w = trafficColW;
-        if (tvUp.getVisibility() == View.VISIBLE) {
-            w = Math.max(w, measureTrafficWidth(tvUp));
+        if (this.tvDown == null || this.tvUp == null) {
+            return;
         }
-        if (tvDown.getVisibility() == View.VISIBLE) {
-            w = Math.max(w, measureTrafficWidth(tvDown));
+        int w = this.trafficColW;
+        if (this.tvUp.getVisibility() == 0) {
+            w = Math.max(w, measureTrafficWidth(this.tvUp));
         }
-        if (w <= 0) w = dp(24);
-        trafficColW = w;
-        LinearLayout.LayoutParams p1 = (LinearLayout.LayoutParams) tvUp.getLayoutParams();
+        if (this.tvDown.getVisibility() == 0) {
+            w = Math.max(w, measureTrafficWidth(this.tvDown));
+        }
+        if (w <= 0) {
+            w = dp(24.0f);
+        }
+        this.trafficColW = w;
+        LinearLayout.LayoutParams p1 = (LinearLayout.LayoutParams) this.tvUp.getLayoutParams();
         if (p1 != null && p1.width != w) {
             p1.width = w;
-            tvUp.setLayoutParams(p1);
+            this.tvUp.setLayoutParams(p1);
         }
-        LinearLayout.LayoutParams p2 = (LinearLayout.LayoutParams) tvDown.getLayoutParams();
+        LinearLayout.LayoutParams p2 = (LinearLayout.LayoutParams) this.tvDown.getLayoutParams();
         if (p2 != null && p2.width != w) {
             p2.width = w;
-            tvDown.setLayoutParams(p2);
+            this.tvDown.setLayoutParams(p2);
         }
         updateTrafficAlignment();
     }
 
     private int measureTrafficWidth(TextView tv) {
         CharSequence text = tv.getText();
-        if (text == null || text.length() == 0) return 0;
-        float width = android.text.Layout.getDesiredWidth(text, tv.getPaint());
-        return (int) Math.ceil(width) + dp(1);
+        if (text == null || text.length() == 0) {
+            return 0;
+        }
+        float width = Layout.getDesiredWidth(text, tv.getPaint());
+        return ((int) Math.ceil(width)) + dp(1.0f);
     }
 
-    /** 流量两列各自在固定列宽内水平居中，与画面信息窗的居中对齐保持一致 */
     private void updateTrafficAlignment() {
-        if (prefs == null || container == null || row == null || tvUp == null || tvDown == null) return;
-        tvUp.setGravity(Gravity.CENTER);
-        tvDown.setGravity(Gravity.CENTER);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        container.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (this.prefs == null || this.container == null || this.row == null || this.tvUp == null || this.tvDown == null) {
+            return;
+        }
+        this.tvUp.setGravity(17);
+        this.tvDown.setGravity(17);
+        this.row.setGravity(16);
+        this.container.setGravity(1);
     }
 
-    private void pushLayout() {
-        WindowManager w = hostWm != null ? hostWm : wm;
-        if (container == null || lp == null || w == null) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void pushLayout() {
+        WindowManager w = this.hostWm != null ? this.hostWm : this.wm;
+        if (this.container == null || this.lp == null || w == null) {
+            return;
+        }
         try {
-            w.updateViewLayout(container, lp);
-        } catch (Throwable ignored) {
+            w.updateViewLayout(this.container, this.lp);
+        } catch (Throwable th) {
         }
     }
 
-    // ---------------------------------------------------------------- 拖动
-
-    /** 锁定后仍吃掉触摸，拖动超过阈值时提示先解锁，避免手指穿透点到下层应用 */
     private boolean handleLockedTouch(MotionEvent event) {
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                lockedDownRawX = event.getRawX();
-                lockedDownRawY = event.getRawY();
-                lockedTouchHintShown = false;
+            case 0:
+                this.lockedDownRawX = event.getRawX();
+                this.lockedDownRawY = event.getRawY();
+                this.lockedTouchHintShown = false;
                 return true;
-            case MotionEvent.ACTION_MOVE:
-                if (!lockedTouchHintShown && Math.hypot(
-                        event.getRawX() - lockedDownRawX,
-                        event.getRawY() - lockedDownRawY) > touchSlop) {
-                    lockedTouchHintShown = true;
+            case 1:
+            case 3:
+                this.lockedTouchHintShown = false;
+                return true;
+            case 2:
+                if (!this.lockedTouchHintShown && Math.hypot(event.getRawX() - this.lockedDownRawX, event.getRawY() - this.lockedDownRawY) > this.touchSlop) {
+                    this.lockedTouchHintShown = true;
                     toastPositionLocked();
                 }
-                return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                lockedTouchHintShown = false;
                 return true;
             default:
                 return false;
@@ -2137,200 +2456,241 @@ public class OverlayService extends Service {
 
     private void toastPositionLocked() {
         long now = SystemClock.elapsedRealtime();
-        if (now - lastLockToastAt < 900L) return;
-        lastLockToastAt = now;
-        Toast.makeText(getApplicationContext(), R.string.toast_position_locked,
-                Toast.LENGTH_SHORT).show();
+        if (now - this.lastLockToastAt < 900) {
+            return;
+        }
+        this.lastLockToastAt = now;
+        Toast.makeText(getApplicationContext(), R.string.toast_position_locked, 0).show();
     }
 
-    private boolean handleTouch(MotionEvent event) {
-        if (container == null || lp == null) return false;
-        if (prefs.locked()) return handleLockedTouch(event);
-
+    /* JADX INFO: Access modifiers changed from: private */
+    public boolean handleTouch(MotionEvent event) {
+        if (this.container == null || this.lp == null) {
+            return false;
+        }
+        if (this.prefs.locked()) {
+            return handleLockedTouch(event);
+        }
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downRawX = event.getRawX();
-                downRawY = event.getRawY();
-                downX = lp.x;
-                downY = lp.y;
-                dragging = false;
+            case 0:
+                this.downRawX = event.getRawX();
+                this.downRawY = event.getRawY();
+                this.downX = this.lp.x;
+                this.downY = this.lp.y;
+                this.dragging = false;
                 return true;
-
-            case MotionEvent.ACTION_MOVE: {
-                float dx = event.getRawX() - downRawX;
-                float dy = event.getRawY() - downRawY;
-                if (!dragging && Math.hypot(dx, dy) > touchSlop) {
-                    dragging = true;
-                    clearStackMode();
-                    // 第一次真正拖动才切到自由模式，并以当前手指为新基准，
-                    // 避免四角 gravity 换算成绝对坐标时画面跳一下
-                    ensureFreePosition();
-                    downRawX = event.getRawX();
-                    downRawY = event.getRawY();
-                    downX = lp.x;
-                    downY = lp.y;
-                    dx = 0f;
-                    dy = 0f;
+            case 1:
+                if (this.dragging) {
+                    saveFreePosition();
+                    scheduleCaptureFreeStackAnchor(true);
                 }
-                if (dragging) {
-                    lp.x = clampX(downX + (int) dx);
-                    lp.y = clampY(downY + (int) dy);
-                    // 只更新内存比例，逐帧写盘会卡
+                this.dragging = false;
+                return true;
+            case 2:
+                float dx = event.getRawX() - this.downRawX;
+                float dy = event.getRawY() - this.downRawY;
+                if (!this.dragging && Math.hypot(dx, dy) > this.touchSlop) {
+                    this.dragging = true;
+                    clearStackMode();
+                    ensureFreePosition();
+                    this.downRawX = event.getRawX();
+                    this.downRawY = event.getRawY();
+                    this.downX = this.lp.x;
+                    this.downY = this.lp.y;
+                    dx = 0.0f;
+                    dy = 0.0f;
+                }
+                if (this.dragging) {
+                    this.lp.x = clampX(this.downX + ((int) dx));
+                    this.lp.y = clampY(this.downY + ((int) dy));
                     syncFreeRatioFromLp();
                     pushLayout();
                 }
                 return true;
-            }
-
-            case MotionEvent.ACTION_UP:
-                // 轻点不做任何事：位置只由设置页的四角按钮和方向微调决定
-                if (dragging) saveFreePosition();
-                dragging = false;
+            case 3:
+                if (this.dragging) {
+                    saveFreePosition();
+                    scheduleCaptureFreeStackAnchor(true);
+                }
+                this.dragging = false;
                 return true;
-
-            case MotionEvent.ACTION_CANCEL:
-                if (dragging) saveFreePosition();
-                dragging = false;
-                return true;
-
             default:
                 return false;
         }
     }
 
-    // ---------------------------------------------------------------- 位置计算
-
-    /** 从四角模式切到自由模式：把当前实际屏幕坐标取出来继续用 */
     private void ensureFreePosition() {
-        if (container == null || lp == null) return;
-
-        if (prefs.corner() == Prefs.CORNER_FREE) {
-            // 已是自由模式：内存里没比例就从配置补，再没有就用当前真实坐标兜底，
-            // 否则会沿着某个残留的 gravity 跳到屏幕角落
-            if (freeXR < 0f || freeYR < 0f) {
-                freeXR = prefs.posXRatio();
-                freeYR = prefs.posYRatio();
-            }
-            if (freeXR < 0f || freeYR < 0f) {
-                captureCurrentLocation();
-            }
+        if (this.container == null || this.lp == null) {
             return;
         }
-
-        captureCurrentLocation();
-        prefs.setFreePosition(freeXR, freeYR);
-        lastCorner = Prefs.CORNER_FREE;
+        if (this.prefs.corner() != -1) {
+            captureCurrentLocation();
+            this.prefs.setFreePosition(this.freeXR, this.freeYR);
+            this.lastCorner = -1;
+            return;
+        }
+        if (this.freeXR < 0.0f || this.freeYR < 0.0f) {
+            this.freeXR = this.prefs.posXRatio();
+            this.freeYR = this.prefs.posYRatio();
+        }
+        if (this.freeXR < 0.0f || this.freeYR < 0.0f) {
+            captureCurrentLocation();
+        }
     }
 
-    /** 把窗口此刻在屏幕上的绝对位置取出来，转成 TOP|START 坐标并记录比例 */
     private void captureCurrentLocation() {
-        int[] loc = new int[2];
-        container.getLocationOnScreen(loc);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = clampX(loc[0]);
-        lp.y = clampY(loc[1]);
-        syncFreeRatioFromLp();
+        int w = viewWidth(this.container);
+        int h = viewHeight(this.container);
+        int sx;
+        int sy;
+        if (isLaidOutCompat(this.container)) {
+            int[] loc = new int[2];
+            this.container.getLocationOnScreen(loc);
+            this.trafficOriginX = loc[0] - this.lp.x;
+            this.trafficOriginY = loc[1] - this.lp.y;
+            sx = clampScreenX(loc[0], w);
+            sy = clampScreenY(loc[1], h);
+        } else {
+            sx = clampScreenX(this.lp.x + this.trafficOriginX, w);
+            sy = clampScreenY(this.lp.y + this.trafficOriginY, h);
+        }
+        this.lp.gravity = 8388659;
+        this.lp.x = sx - this.trafficOriginX;
+        this.lp.y = sy - this.trafficOriginY;
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (sw > 0 && ush > 0) {
+            this.freeXR = clamp01(sx / (float) sw);
+            this.freeYR = clamp01(sy / (float) ush);
+        }
     }
 
-    private void moveBy(int dx, int dy) {
-        if (container == null || lp == null || prefs.locked()) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void moveBy(int dx, int dy) {
+        if (this.container == null || this.lp == null || this.prefs.locked()) {
+            return;
+        }
         clearStackMode();
         ensureFreePosition();
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = clampX(lp.x + dx);
-        lp.y = clampY(lp.y + dy);
+        this.lp.gravity = 8388659;
+        this.lp.x = clampX(this.lp.x + dx);
+        this.lp.y = clampY(this.lp.y + dy);
         syncFreeRatioFromLp();
         pushLayout();
-        prefs.setFreePosition(freeXR, freeYR);
-        lastCorner = Prefs.CORNER_FREE;
+        this.prefs.setFreePosition(this.freeXR, this.freeYR);
+        this.lastCorner = -1;
+        scheduleCaptureFreeStackAnchor(true);
     }
 
-    private void centerOnScreen() {
-        if (container == null || lp == null || prefs.locked()) return;
+    /* JADX INFO: Access modifiers changed from: private */
+    public void centerOnScreen() {
+        if (this.container == null || this.lp == null || this.prefs.locked()) {
+            return;
+        }
         clearStackMode();
-        int w = container.getWidth();
-        int h = container.getHeight();
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = Math.max(0, (screenWidth() - w) / 2);
-        lp.y = Math.max(0, (screenHeight() - h) / 2);
-        syncFreeRatioFromLp();
-        prefs.setFreePosition(freeXR, freeYR);
-        lastCorner = Prefs.CORNER_FREE;
+        int w = viewWidth(this.container);
+        int h = viewHeight(this.container);
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (w <= 0 || h <= 0 || sw <= 0 || ush <= 0) {
+            return;
+        }
+        int sx = Math.max(0, (sw - w) / 2);
+        int sy = Math.max(0, (ush - h) / 2);
+        this.lp.gravity = 8388659;
+        this.lp.x = sx - this.trafficOriginX;
+        this.lp.y = sy - this.trafficOriginY;
+        this.freeXR = clamp01(sx / (float) sw);
+        this.freeYR = clamp01(sy / (float) ush);
+        this.prefs.setFreePosition(this.freeXR, this.freeYR);
+        this.lastCorner = -1;
         pushLayout();
+        scheduleCaptureFreeStackAnchor(true);
     }
 
-    /** 用当前 lp 的像素坐标换算比例，只写内存 */
-    private void syncFreeRatioFromLp() {
-        if (lp == null) return;
-        int w = screenWidth();
-        int h = screenHeight();
-        if (w <= 0 || h <= 0) return;
-        freeXR = clamp01((float) lp.x / w);
-        freeYR = clamp01((float) lp.y / h);
+    /* JADX INFO: Access modifiers changed from: private */
+    public void syncFreeRatioFromLp() {
+        if (this.lp == null) {
+            return;
+        }
+        int sw = screenWidth();
+        int ush = usableHeight();
+        if (sw <= 0 || ush <= 0) {
+            return;
+        }
+        this.freeXR = clamp01((this.lp.x + this.trafficOriginX) / (float) sw);
+        this.freeYR = clamp01((this.lp.y + this.trafficOriginY) / (float) ush);
     }
 
     private void saveFreePosition() {
-        if (lp == null) return;
+        if (this.lp == null) {
+            return;
+        }
         syncFreeRatioFromLp();
-        if (freeXR < 0f || freeYR < 0f) return;
-        prefs.setFreePosition(freeXR, freeYR);
-        lastCorner = Prefs.CORNER_FREE;
+        if (this.freeXR < 0.0f || this.freeYR < 0.0f) {
+            return;
+        }
+        this.prefs.setFreePosition(this.freeXR, this.freeYR);
+        this.lastCorner = -1;
     }
 
     private void forceRefresh() {
-        if (prefs == null) return;
-        boolean stacked = prefs.stackCorner() >= 0 && container != null && lp != null
-                && specsContainer != null && specsLp != null;
-        if (prefs.enabled() && container != null && lp != null) {
+        if (this.prefs == null) {
+            return;
+        }
+        boolean stacked = (this.prefs.stackCorner() < 0 || this.container == null || this.lp == null || this.specsContainer == null || this.specsLp == null) ? false : true;
+        if (this.prefs.enabled() && this.container != null && this.lp != null) {
             if (!stacked) {
                 applyPositionParams();
                 pushLayout();
             }
             applyStyleParams();
         }
-        if (specsContainer != null && specsLp != null) {
+        if (this.specsContainer != null && this.specsLp != null) {
             applySpecsStyle();
             if (!stacked) {
                 applySpecsPosition();
                 pushSpecsLayout();
             }
         }
-        if (prefs.showSpecs()) updateSpecs();
-        if (stacked) scheduleStackReflow();
+        if (this.prefs.showSpecs()) {
+            updateSpecs();
+        }
+        if (stacked) {
+            scheduleStackReflow();
+        }
     }
 
-    /** 主界面改完配置后同步（每秒顺带检查一次）；两个悬浮窗各自检查，互不依赖 */
     private void syncIfChanged() {
-        if (prefs == null) return;
-        boolean stacked = prefs.stackCorner() >= 0 && container != null && lp != null
-                && specsContainer != null && specsLp != null;
-
-        if (prefs.enabled() && container != null && lp != null) {
-            if (prefs.corner() != lastCorner) {
-                lastCorner = prefs.corner();
-                if (prefs.corner() == Prefs.CORNER_FREE) {
-                    freeXR = prefs.posXRatio();
-                    freeYR = prefs.posYRatio();
+        if (this.prefs == null) {
+            return;
+        }
+        boolean stacked = (this.prefs.stackCorner() < 0 || this.container == null || this.lp == null || this.specsContainer == null || this.specsLp == null) ? false : true;
+        if (this.prefs.enabled() && this.container != null && this.lp != null) {
+            if (this.prefs.corner() != this.lastCorner) {
+                this.lastCorner = this.prefs.corner();
+                if (this.prefs.corner() == -1) {
+                    this.freeXR = this.prefs.posXRatio();
+                    this.freeYR = this.prefs.posYRatio();
+                } else {
+                    clearFreeStackAnchor(true);
                 }
                 if (!stacked) {
                     applyPositionParams();
                     pushLayout();
                 }
             }
-            if (prefs.textSizeSp() != lastTextSize
-                    || prefs.showBackground() != lastShowBg
-                    || prefs.colorDown() != lastColorDown
-                    || prefs.colorUp() != lastColorUp) {
+            if (this.prefs.textSizeSp() != this.lastTextSize || this.prefs.showBackground() != this.lastShowBg || this.prefs.colorDown() != this.lastColorDown || this.prefs.colorUp() != this.lastColorUp) {
                 applyStyleParams();
-                if (stacked) scheduleStackReflow();
-                else pushLayout();
+                if (stacked) {
+                    scheduleStackReflow();
+                } else {
+                    pushLayout();
+                }
             }
         }
-
-        if (prefs.showSpecs() && specsContainer != null) {
-            if (prefs.specsTextSizeSp() != lastSpecsTextSize
-                    || prefs.specsColor() != lastSpecsColor
-                    || prefs.showBackground() != lastSpecsShowBg) {
+        if (this.prefs.showSpecs() && this.specsContainer != null) {
+            if (this.prefs.specsTextSizeSp() != this.lastSpecsTextSize || this.prefs.specsColor() != this.lastSpecsColor || this.prefs.showBackground() != this.lastSpecsShowBg) {
                 applySpecsStyle();
                 if (stacked) {
                     scheduleStackReflow();
@@ -2342,162 +2702,196 @@ public class OverlayService extends Service {
         }
     }
 
+    private void renderInitialRates() {
+        if (this.container == null || this.tvDown == null || this.tvUp == null || this.prefs == null) {
+            return;
+        }
+        if (sLiveDownRate != null && sLiveUpRate != null) {
+            this.tvDown.setText(buildTrafficText("↓", sLiveDownRate, this.prefs.colorDown()));
+            this.tvUp.setText(buildTrafficText("↑", sLiveUpRate, this.prefs.colorUp()));
+            lockWidth();
+            notifyLivePreview();
+            return;
+        }
+        updateRates();
+    }
+
     private void updateRates() {
-        if (container == null) return;
-        long[] r = sampler.sample();
-        lastRxRate = r[0];
+        if (this.container == null) {
+            return;
+        }
+        long[] r = this.sampler.sample();
+        this.lastRxRate = r[0];
         String down = Fmt.speedForOverlay(r[0]);
         String up = Fmt.speedForOverlay(r[1]);
         sLiveDownRate = down;
         sLiveUpRate = up;
-        tvDown.setText(buildTrafficText("↓", down, prefs.colorDown()));
-        tvUp.setText(buildTrafficText("↑", up, prefs.colorUp()));
+        this.tvDown.setText(buildTrafficText("↓", down, this.prefs.colorDown()));
+        this.tvUp.setText(buildTrafficText("↑", up, this.prefs.colorUp()));
         lockWidth();
         notifyLivePreview();
     }
 
-    /** 箭头略小并降低透明度，数值保持主色主字号，弱化方向符号的抢眼程度 */
     private CharSequence buildTrafficText(String arrow, String value, int color) {
         SpannableStringBuilder sb = new SpannableStringBuilder();
-        sb.append(arrow);
+        sb.append((CharSequence) arrow);
         int end = sb.length();
-        float basePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
-                prefs.textSizeSp(), getResources().getDisplayMetrics());
-        sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(basePx * 0.82f))), 0, end,
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        sb.setSpan(new ForegroundColorSpan(withAlpha(color, 0.62f)), 0, end,
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        sb.append(' ').append(value);
+        float basePx = TypedValue.applyDimension(2, this.prefs.textSizeSp(), getResources().getDisplayMetrics());
+        sb.setSpan(new AbsoluteSizeSpan(Math.max(1, Math.round(0.82f * basePx))), 0, end, 33);
+        sb.setSpan(new ForegroundColorSpan(withAlpha(color, 0.62f)), 0, end, 33);
+        sb.append(' ').append((CharSequence) value);
         return sb;
     }
 
-    /** 刷新独立画面信息悬浮窗；关闭显示或未挂窗时直接跳过，不做任何采集 */
-    private void updateSpecs() {
-        if (!prefs.showSpecs()) {
+    /* JADX INFO: Access modifiers changed from: private */
+    public void updateSpecs() {
+        ScreenInfoSampler.SpecsData data;
+        boolean visibilityChanged;
+        if (!this.prefs.showSpecs()) {
+            this.specsSampleFailures = 0;
             if (sLiveSpecsData != null || sLiveSnapshot != null) {
                 sLiveSpecsData = null;
                 sLiveSnapshot = null;
                 notifyLivePreview();
-            }
-            return;
-        }
-        if (specsContainer == null || specRows == null || specsSampler == null) return;
-        ScreenInfoSampler.SpecsData data;
-        try {
-            data = specsSampler.sampleData(lastRxRate);
-        } catch (Throwable t) {
-            data = null;
-        }
-        if (data == null) data = new ScreenInfoSampler.SpecsData();
-        sLiveSnapshot = specsSampler.lastSnapshot();
-        sLiveSpecsData = data;
-        notifyLivePreview();
-        boolean hideEmpty = prefs.specsHideEmpty();
-        if (data.isEmpty()) {
-            if (hideEmpty) {
-                boolean visibilityChanged = specsContainer.getVisibility() != View.GONE;
-                if (visibilityChanged) specsContainer.setVisibility(View.GONE);
-                if (specRows[0] != null && specRows[0].getText().length() > 0) {
-                    for (TextView row : specRows) {
-                        if (row == null) continue;
-                        row.setText("");
-                        row.setVisibility(View.GONE);
-                    }
-                }
-                lastSpecsData = null;
-                lastSpecsKey = "";
-                if (visibilityChanged) scheduleStackReflow();
                 return;
             }
-            boolean visibilityChanged = specsContainer.getVisibility() != View.VISIBLE;
-            if (visibilityChanged) {
-                specsContainer.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (this.specsContainer == null || this.specRows == null || this.specsSampler == null) {
+            return;
+        }
+        try {
+            data = this.specsSampler.sampleData(this.lastRxRate);
+        } catch (Throwable th) {
+            data = null;
+        }
+        if (data == null) {
+            if (this.specsSampleFailures < 3) {
+                this.specsSampleFailures++;
+            }
+            if (this.specsSampleFailures < 3) {
+                // 单次采样失败保留上一次有效内容，避免悬浮窗闪烁/清空
+                return;
+            }
+            data = new ScreenInfoSampler.SpecsData();
+        } else {
+            this.specsSampleFailures = 0;
+        }
+        sLiveSnapshot = this.specsSampler.lastSnapshot();
+        sLiveSpecsData = data;
+        notifyLivePreview();
+        boolean hideEmpty = this.prefs.specsHideEmpty();
+        if (!data.isEmpty()) {
+            if (this.specsContainer.getVisibility() != 0) {
+                this.specsContainer.setVisibility(0);
+                this.specsLayoutValid = false;
+                this.lastSpecsLayoutW = 0;
+                this.lastSpecsLayoutH = 0;
                 scheduleStackReflow();
             }
-            lastSpecsData = null;
-            lastSpecsKey = "";
-            TextView first = specRows[0];
-            if (first != null) {
-                first.setVisibility(View.VISIBLE);
-                String ph = getString(R.string.specs_placeholder);
-                if (first.getText() == null || !ph.equals(first.getText().toString())) {
-                    first.setText(ph);
-                }
-            }
-            for (int i = 1; i < specRows.length; i++) {
-                TextView row = specRows[i];
-                if (row == null) continue;
-                row.setVisibility(View.GONE);
-                if (row.getText() != null && row.getText().length() > 0) row.setText("");
+            String key = data.plain();
+            if (this.lastSpecsData == null || !key.equals(this.lastSpecsKey)) {
+                this.lastSpecsKey = key;
+                this.lastSpecsData = data;
+                renderSpecsRows(data, false);
+                scheduleFreeStackAnchor(30L);
+                scheduleCaptureFreeStackAnchor(false);
+                return;
             }
             return;
         }
-        if (specsContainer.getVisibility() != View.VISIBLE) {
-            specsContainer.setVisibility(View.VISIBLE);
+        if (hideEmpty) {
+            visibilityChanged = this.specsContainer.getVisibility() != 8;
+            if (visibilityChanged) {
+                this.specsContainer.setVisibility(8);
+                this.specsLayoutValid = false;
+                this.lastSpecsLayoutW = 0;
+                this.lastSpecsLayoutH = 0;
+            }
+            if (this.specRows[0] != null && this.specRows[0].getText().length() > 0) {
+                for (TextView row : this.specRows) {
+                    if (row != null) {
+                        row.setText("");
+                        row.setVisibility(8);
+                    }
+                }
+            }
+            this.lastSpecsData = null;
+            this.lastSpecsKey = "";
             scheduleStackReflow();
+            scheduleFreeStackAnchor(20L);
+            return;
         }
-        String key = data.plain();
-        if (lastSpecsData != null && key.equals(lastSpecsKey)) return;
-        lastSpecsKey = key;
-        lastSpecsData = data;
-        renderSpecsRows(data, false);
+        visibilityChanged = this.specsContainer.getVisibility() != 0;
+        if (visibilityChanged) {
+            this.specsContainer.setVisibility(0);
+            this.specsLayoutValid = false;
+            this.lastSpecsLayoutW = 0;
+            this.lastSpecsLayoutH = 0;
+        }
+        this.lastSpecsData = null;
+        this.lastSpecsKey = "";
+        TextView first = this.specRows[0];
+        if (first != null) {
+            first.setVisibility(0);
+            String ph = getString(R.string.specs_placeholder);
+            if (first.getText() == null || !ph.equals(first.getText().toString())) {
+                first.setText(ph);
+            }
+        }
+        for (int i = 1; i < this.specRows.length; i++) {
+            TextView row2 = this.specRows[i];
+            if (row2 != null) {
+                row2.setVisibility(8);
+                if (row2.getText() != null && row2.getText().length() > 0) {
+                    row2.setText("");
+                }
+            }
+        }
+        scheduleStackReflow();
+        scheduleFreeStackAnchor(30L);
     }
 
-    // ---------------------------------------------------------------- 前台通知
-
     private void startAsForeground() {
-        // 渠道只在 8.0+ 需要。除了内部判版本，这里也挡一道，
-        // 让 4.x/5.x 上根本不加载 NotiCompat（Dalvik 对引用缺失类的类很敏感）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
             NotiCompat.ensure(this, CHANNEL_ID, getString(R.string.noti_channel));
         }
-
-        PendingIntent pi = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class),
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                        ? PendingIntent.FLAG_IMMUTABLE : 0);
-
-        Notification.Builder b;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, (Class<?>) MainActivity.class), Build.VERSION.SDK_INT >= 23 ? 67108864 : 0);
+        if (Build.VERSION.SDK_INT >= 26) {
             b = new Notification.Builder(this, CHANNEL_ID);
         } else {
             b = new Notification.Builder(this);
         }
-        b.setContentTitle(getString(R.string.app_name))
-                .setContentText(getString(R.string.noti_text))
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentIntent(pi)
-                .setOngoing(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-            b.setPriority(Notification.PRIORITY_MIN);
+        b.setContentTitle(getString(R.string.app_name)).setContentText(getString(R.string.noti_text)).setSmallIcon(android.R.drawable.stat_sys_download_done).setContentIntent(pi).setOngoing(true);
+        if (Build.VERSION.SDK_INT >= 16) {
+            b.setPriority(-2);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            b.setShowWhen(false);   // API 17+
+        if (Build.VERSION.SDK_INT >= 17) {
+            b.setShowWhen(false);
         }
-
         try {
-            // Notification.Builder#build 是 API 16 才有的，4.0/4.1 只能走 getNotification
-            Notification n = Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN
-                    ? b.build() : b.getNotification();
+            Notification n = Build.VERSION.SDK_INT >= 16 ? b.build() : b.getNotification();
             startForeground(NOTI_ID, n);
-        } catch (Throwable ignored) {
-            // 极少数 ROM 对通知有限制；服务若是被 startForegroundService 拉起的，
-            // 没有成功 startForeground 会被系统判为超时并崩溃，干脆自己停掉，靠重试逻辑再拉
+        } catch (Throwable th) {
             stopSelf();
         }
     }
 
-    /** View.isLaidOut 是 API 19 才有的，Android 4.0~4.3 用宽高判断。 */
     private static boolean isLaidOutCompat(View v) {
-        if (v == null) return false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+        if (v == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= 19) {
             return Api19.isLaidOut(v);
         }
         return v.getWidth() > 0 && v.getHeight() > 0;
     }
 
-    @android.annotation.TargetApi(Build.VERSION_CODES.KITKAT)
     private static final class Api19 {
+        private Api19() {
+        }
+
         static boolean isLaidOut(View v) {
             return v.isLaidOut();
         }

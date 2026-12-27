@@ -4,87 +4,80 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
-import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 
-/**
- * 排行页小图标：统一 1.8dp 线宽、圆头圆角，全 Canvas 绘制，兼容 Android 4.0。
- * 仅用于搜索、时间范围、返回三个静态装饰图标。
- */
+/* JADX INFO: loaded from: classes.dex */
 class UsageGlyphDrawable extends Drawable {
-
-    static final int SEARCH = 0;
-    static final int CLOCK = 1;
     static final int BACK = 2;
-
-    private final int type;
+    static final int CLOCK = 1;
+    static final int SEARCH = 0;
+    private final Paint paint = new Paint(1);
     private final float sizePx;
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int type;
 
     UsageGlyphDrawable(Context ctx, int type, int color) {
         this.type = type;
         float density = ctx.getResources().getDisplayMetrics().density;
-        sizePx = 18f * density;
-        paint.setColor(color);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(1.8f * density);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeJoin(Paint.Join.ROUND);
+        this.sizePx = 18.0f * density;
+        this.paint.setColor(color);
+        this.paint.setStyle(Paint.Style.STROKE);
+        this.paint.setStrokeWidth(1.8f * density);
+        this.paint.setStrokeCap(Paint.Cap.ROUND);
+        this.paint.setStrokeJoin(Paint.Join.ROUND);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public int getIntrinsicWidth() {
-        return Math.round(sizePx);
+        return Math.round(this.sizePx);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public int getIntrinsicHeight() {
-        return Math.round(sizePx);
+        return Math.round(this.sizePx);
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public void draw(Canvas canvas) {
         Rect b = getBounds();
         float w = b.width();
         float h = b.height();
-        if (w <= 0f || h <= 0f) return;
-        float s = Math.min(w, h);
-        float u = s / 18f;
-        float left = b.left + (w - s) / 2f;
-        float top = b.top + (h - s) / 2f;
-        float cx = left + 9f * u;
-        float cy = top + 9f * u;
-
-        if (type == SEARCH) {
-            canvas.drawCircle(left + 8f * u, top + 8f * u, 4.9f * u, paint);
-            canvas.drawLine(left + 11.6f * u, top + 11.6f * u,
-                    left + 15.6f * u, top + 15.6f * u, paint);
-        } else if (type == CLOCK) {
-            canvas.drawCircle(cx, cy, 6.1f * u, paint);
-            canvas.drawLine(cx, cy - 3.3f * u, cx, cy, paint);
-            canvas.drawLine(cx, cy, cx + 2.7f * u, cy + 1.6f * u, paint);
-        } else {
-            canvas.drawLine(left + 14.6f * u, cy, left + 3.5f * u, cy, paint);
-            canvas.drawLine(left + 7.5f * u, cy - 4f * u, left + 3.2f * u, cy, paint);
-            canvas.drawLine(left + 7.5f * u, cy + 4f * u, left + 3.2f * u, cy, paint);
+        if (w > 0.0f && h > 0.0f) {
+            float s = Math.min(w, h);
+            float u = s / 18.0f;
+            float left = b.left + ((w - s) / 2.0f);
+            float top = b.top + ((h - s) / 2.0f);
+            float cx = left + (u * 9.0f);
+            float cy = top + (9.0f * u);
+            if (this.type == 0) {
+                canvas.drawCircle((u * 8.0f) + left, (8.0f * u) + top, 4.9f * u, this.paint);
+                canvas.drawLine((u * 11.6f) + left, top + (11.6f * u), (u * 15.6f) + left, top + (15.6f * u), this.paint);
+            } else if (this.type == 1) {
+                canvas.drawCircle(cx, cy, 6.1f * u, this.paint);
+                canvas.drawLine(cx, cy - (3.3f * u), cx, cy, this.paint);
+                canvas.drawLine(cx, cy, cx + (2.7f * u), cy + (1.6f * u), this.paint);
+            } else {
+                canvas.drawLine(left + (14.6f * u), cy, left + (3.5f * u), cy, this.paint);
+                canvas.drawLine(left + (u * 7.5f), cy - (u * 4.0f), left + (u * 3.2f), cy, this.paint);
+                canvas.drawLine(left + (7.5f * u), cy + (4.0f * u), left + (3.2f * u), cy, this.paint);
+            }
         }
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public void setAlpha(int alpha) {
-        paint.setAlpha(alpha);
+        this.paint.setAlpha(alpha);
         invalidateSelf();
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public void setColorFilter(ColorFilter colorFilter) {
-        paint.setColorFilter(colorFilter);
+        this.paint.setColorFilter(colorFilter);
         invalidateSelf();
     }
 
-    @Override
+    @Override // android.graphics.drawable.Drawable
     public int getOpacity() {
-        return PixelFormat.TRANSLUCENT;
+        return -3;
     }
 }

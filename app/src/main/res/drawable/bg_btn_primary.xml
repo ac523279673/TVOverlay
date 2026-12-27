@@ -1,29 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 主开关按钮：通透液态蓝玻璃 + 高光；聚焦时更亮并加白色描边 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <layer-list>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#f24dc2ff"
+                        android:endColor="#bf1470dc"
                         android:angle="315"
-                        android:startColor="#F24DC2FF"
-                        android:centerColor="#D91E90F8"
-                        android:endColor="#BF1470DC" />
+                        android:centerColor="#d91e90f8"/>
                     <stroke
                         android:width="2dp"
-                        android:color="#FFFFFFFF" />
-                    <corners android:radius="15dp" />
+                        android:color="#ffffffff"/>
+                    <corners android:radius="15dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#66ffffff"
+                        android:endColor="#00ffffff"
                         android:angle="270"
-                        android:startColor="#66FFFFFF"
-                        android:centerColor="#1AFFFFFF"
-                        android:endColor="#00FFFFFF" />
-                    <corners android:radius="15dp" />
+                        android:centerColor="#1affffff"/>
+                    <corners android:radius="15dp"/>
                 </shape>
             </item>
         </layer-list>
@@ -31,14 +30,14 @@
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <gradient
+                android:startColor="#c732a8ff"
+                android:endColor="#99105cc0"
                 android:angle="315"
-                android:startColor="#C732A8FF"
-                android:centerColor="#B31779E0"
-                android:endColor="#99105CC0" />
+                android:centerColor="#b31779e0"/>
             <stroke
                 android:width="1dp"
-                android:color="#B3FFFFFF" />
-            <corners android:radius="15dp" />
+                android:color="#b3ffffff"/>
+            <corners android:radius="15dp"/>
         </shape>
     </item>
     <item>
@@ -46,37 +45,38 @@
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#d93bb5ff"
+                        android:endColor="#a6115ec9"
                         android:angle="315"
-                        android:startColor="#D93BB5FF"
-                        android:centerColor="#BF1B86F2"
-                        android:endColor="#A6115EC9" />
+                        android:centerColor="#bf1b86f2"/>
                     <stroke
                         android:width="1dp"
-                        android:color="#8CE3F7FF" />
-                    <corners android:radius="15dp" />
+                        android:color="#8ce3f7ff"/>
+                    <corners android:radius="15dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#38ffffff"
+                        android:endColor="#00ffffff"
+                        android:angle="0"
                         android:type="radial"
                         android:centerX="0.16"
-                        android:centerY="0.0"
+                        android:centerY="0"
                         android:gradientRadius="280dp"
-                        android:startColor="#38FFFFFF"
-                        android:centerColor="#0DFFFFFF"
-                        android:endColor="#00FFFFFF" />
-                    <corners android:radius="15dp" />
+                        android:centerColor="#0dffffff"/>
+                    <corners android:radius="15dp"/>
                 </shape>
             </item>
             <item>
                 <shape android:shape="rectangle">
                     <gradient
+                        android:startColor="#66ffffff"
+                        android:endColor="#00ffffff"
                         android:angle="270"
-                        android:startColor="#66FFFFFF"
-                        android:centerColor="#14FFFFFF"
-                        android:endColor="#00FFFFFF" />
-                    <corners android:radius="15dp" />
+                        android:centerColor="#14ffffff"/>
+                    <corners android:radius="15dp"/>
                 </shape>
             </item>
         </layer-list>
