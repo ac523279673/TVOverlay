@@ -1,0 +1,39 @@
+name: Apply TVOverlay 2.0.2 source update
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/apply-202-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Apply source archive
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o /tmp/tvto-202.zip "https://aka.doubaocdn.com/s/0daajJzWCh"
+          echo "42f6f89525ff22fdc7d2e60125e57831e2141676c27769692f8097d9fde51371  /tmp/tvto-202.zip" | sha256sum -c -
+          unzip -o /tmp/tvto-202.zip -d .
+          chmod +x gradlew
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/apply-202-source.yml
+          git add -A
+          git commit -m "release: TVOverlay 2.0.2"
+          git push origin HEAD:main
+
+      - name: Publish v2.0.2 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release/publish.py
