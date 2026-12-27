@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/apply-203-readme2.yml'
+      - '.github/tvto-203-readme-trigger.txt'
 
 permissions:
   contents: write
